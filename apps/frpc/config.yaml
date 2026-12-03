@@ -1,0 +1,26 @@
+name: frpc 客户端
+version: "0.1.0"
+slug: "frpc"
+description: 多服务端、多代理的 frp 客户端，支持动态配置、状态与日志查看
+url: https://github.com/shaonianzhentan/hass-apps/tree/main/apps/frpc
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: services
+boot: auto
+host_network: true
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:transit-connection-variant
+panel_title: frpc
+watchdog: "tcp://[HOST]:[PORT:8099]"
+options:
+  log_level: info
+  frpc_version: "0.72.0"
+  download_source: "https://github.com/fatedier/frp/releases/download/v{version}/frp_{version}_linux_{arch}.tar.gz"
+schema:
+  log_level: list(trace|debug|info|warn|error)?
+  frpc_version: str
+  download_source: str
+image: "ghcr.io/shaonianzhentan/{arch}-frpc"

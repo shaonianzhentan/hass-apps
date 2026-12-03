@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>frpc 客户端</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">frp</span>
+      <div class="brand-text">
+        <h1>frpc 客户端</h1>
+        <p id="brandSub">多服务端 · 多代理</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span class="chip" id="versionChip">版本 —</span>
+      <button class="btn ghost small" id="btnStopAll">全部停止</button>
+      <button class="btn primary small" id="btnStartAll">全部启动</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="overview">概览</button>
+    <button class="tab" data-tab="config">配置</button>
+    <button class="tab" data-tab="logs">日志</button>
+  </nav>
+
+  <main>
+    <section id="tab-overview" class="panel active">
+      <div class="section-head">
+        <h2>连接状态</h2>
+        <span class="muted" id="overviewHint">每 5 秒刷新</span>
+      </div>
+      <div id="overviewList" class="stack"></div>
+    </section>
+
+    <section id="tab-config" class="panel">
+      <div class="section-head">
+        <h2>连接与代理</h2>
+        <div class="row-actions">
+          <button class="btn ghost small" id="btnImport">导入配置</button>
+          <button class="btn primary small" id="btnAddConn">新增连接</button>
+        </div>
+      </div>
+      <div id="configList" class="stack"></div>
+
+      <div class="section-head spaced">
+        <h2>frpc 运行设置</h2>
+        <span class="muted" id="archHint"></span>
+      </div>
+      <div class="card settings" id="settingsCard"></div>
+    </section>
+
+    <section id="tab-logs" class="panel">
+      <div class="section-head">
+        <h2>运行日志</h2>
+        <div class="row-actions">
+          <select id="logConn" class="select"></select>
+          <button class="btn ghost small" id="btnRefreshLog">刷新</button>
+        </div>
+      </div>
+      <pre id="logView" class="logbox">选择一条连接查看日志</pre>
+    </section>
+  </main>
+
+  <div class="modal-mask" id="modalMask" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="modalTitle">标题</h3>
+        <button class="icon-btn" id="modalClose">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-foot">
+        <button class="btn ghost" id="modalCancel">取消</button>
+        <button class="btn primary" id="modalSave">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+  <script src="app.js" type="module"></script>
+</body>
+</html>

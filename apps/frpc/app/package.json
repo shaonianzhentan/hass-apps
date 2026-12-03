@@ -1,0 +1,11 @@
+{
+  "name": "hass-apps-frpc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Home Assistant app: frp client with multi-connection support",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  }
+}
