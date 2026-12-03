@@ -12,3 +12,7 @@
   - 无头浏览器截图确认概览、配置、日志三页渲染正常。
   改动文件：`apps/frpc/**`、`.github/workflows/build.yml`、`repository.json`、`README.md`。
   备份：新建仓库，无历史版本需备份。
+- 补充 `docs/preview-frpc.png` 面板预览图，并在应用 README 引用；日志里过滤面板自身的 `/api/status` 轮询记录。
+- 首次构建通过：GitHub Actions（commit `89164c4`）meta / amd64 / aarch64 三个 job 全部 success，镜像已推 GHCR
+  `ghcr.io/shaonianzhentan/amd64-frpc:0.1.0`、`ghcr.io/shaonianzhentan/aarch64-frpc:0.1.0`（另带 latest），
+  已匿名拉取 manifest 验证为 linux/amd64 与 linux/arm64，且与 `config.yaml` 的 `image` 字段一致。
