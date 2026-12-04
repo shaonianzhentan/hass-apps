@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-04 21:50 CI 改为多应用自动发现
+- 原因：`build.yml` 原先硬编码 `apps/frpc`，新增 `apps/browser-vault` 后 Actions 显示 success 但根本没构建新应用（GHCR 上 `amd64-browser-vault` 匿名拉取 DENIED 即由此而来）。
+- 改动：`.github/workflows/build.yml` 改写——`meta` 作业用 python 扫描 `apps/*/config.yaml` 与 `build.yaml`，产出「应用 × 架构」矩阵；`build` 作业按矩阵逐个构建推送 `ghcr.io/<owner>/<arch>-<应用目录名>:<version>` 与 `:latest`，缓存 scope 按应用隔离。
+- 验证：目标仓库 `amd64-frpc` 匿名 manifest 200，`amd64-browser-vault` 重新构建后应可拉；以 Actions 结果为准。
+- 备份：旧工作流见提交 `b3a0227`。
+
 ## 2026-12-04（browser-vault 0.1.0）
 
 - 新增应用 `apps/browser-vault`（显示名「浏览器凭据库」）：给 HA 跑一台共享浏览器，登录一次、按域名对外提供 cookie。
