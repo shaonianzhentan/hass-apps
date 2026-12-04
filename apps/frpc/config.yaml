@@ -1,5 +1,5 @@
 name: frpc 客户端
-version: "0.3.0"
+version: "0.4.0"
 slug: "frpc"
 description: 单服务端多代理的 frp 客户端，支持配置代理、热加载、状态与流量查看
 url: https://github.com/shaonianzhentan/hass-apps/tree/main/apps/frpc

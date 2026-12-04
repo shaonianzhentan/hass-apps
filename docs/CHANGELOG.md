@@ -1,5 +1,19 @@
 # 变更记录
 
+## 2026-12-04（0.4.0）
+
+- `apps/frpc` 版本 0.3.0 → 0.4.0：面板右上角加「← 返回」。
+  原因：ingress 面板嵌在 HA 页面里，进面板后没有回 HA 的入口，只能靠浏览器后退。
+  改动：
+  - `app/public/index.html`：顶栏加 `#btnBack`，默认隐藏。
+  - `app/public/app.js`：检测到路径里有 `/api/hassio_ingress/<token>` 才显示；点击时把顶层窗口带回 HA 首页（`window.top.location.href = '/'`），跨域被拦时退回 `history.back()`。
+  - `config.yaml`、`app/package.json`、根 `README.md` 版本号 → 0.4.0。
+  验证（本机 8099，frpc 0.72.0）：
+  - `http://127.0.0.1:8099/` 直开：无返回按钮。
+  - `http://127.0.0.1:8099/api/hassio_ingress/faketoken/`：按钮出现，页面与 `app.js`、`api/state` 在 ingress 前缀下均 200。
+  改动文件：`apps/frpc/**`、`README.md`。
+  备份：0.3.0 代码在 git 提交 `d6c7dd8`。
+
 ## 2026-12-04（0.3.0）
 
 - `apps/frpc` 版本 0.2.0 → 0.3.0：界面换浅色主题；启动前增加配置体检；版本号显示在面板顶部。

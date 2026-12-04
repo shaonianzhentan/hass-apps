@@ -21,7 +21,7 @@
 
 1. 在 HA「加载项商店」里添加仓库：`https://github.com/shaonianzhentan/hass-apps`
 2. 安装 `frpc 客户端`，启动。
-3. 从侧边栏打开面板（走 ingress，无需映射端口）。
+3. 从侧边栏打开面板（走 ingress，无需映射端口）。面板右上角「← 返回」可回到 HA 概览。
 
 ## 使用
 

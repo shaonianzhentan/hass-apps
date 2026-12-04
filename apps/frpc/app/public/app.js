@@ -509,6 +509,27 @@ function openPreviewModal() {
   });
 }
 
+/* ------------------------------- 返回 ------------------------------- */
+
+// ingress 面板被嵌在 HA 页面的 iframe 里，页内没有返回入口，这里补一个
+const ingressMatch = location.pathname.match(/\/api\/hassio_ingress\/[^/]+/);
+if (ingressMatch) {
+  const back = el('btnBack');
+  back.hidden = false;
+  back.onclick = () => {
+    try {
+      if (window.top && window.top !== window) {
+        window.top.location.href = '/';
+        return;
+      }
+    } catch {
+      // 跨域拿不到 top，退回到浏览器历史
+    }
+    if (history.length > 1) history.back();
+    else window.location.href = '/';
+  };
+}
+
 /* ------------------------------- 交互 ------------------------------- */
 
 function setTab(name) {
