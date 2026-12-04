@@ -14,7 +14,7 @@ https://github.com/shaonianzhentan/hass-apps
 
 | 应用 | 目录 | 版本 | 说明 |
 | --- | --- | --- | --- |
-| frpc 客户端 | `apps/frpc` | 0.1.0 | 多服务端、多代理的 frp 客户端，带面板 |
+| frpc 客户端 | `apps/frpc` | 0.2.0 | 单服务端多代理的 frp 客户端，带面板 |
 
 ## 目录约定
 

@@ -50,12 +50,12 @@ function normalizeProxy(proxy) {
   return out;
 }
 
-export function toToml(conn, webPort, logLevel = 'info') {
+export function toToml(server, user, proxies, webPort, logLevel = 'info') {
   const lines = [];
-  const s = conn.server || {};
+  const s = server || {};
   lines.push(`serverAddr = ${q(s.serverAddr || '127.0.0.1')}`);
   lines.push(`serverPort = ${Number(s.serverPort) || 7000}`);
-  if (conn.user) lines.push(`user = ${q(conn.user)}`);
+  if (user) lines.push(`user = ${q(user)}`);
   if (s.authMethod === 'token' && s.token) {
     lines.push('auth.method = "token"');
     lines.push(`auth.token = ${q(s.token)}`);
@@ -69,7 +69,7 @@ export function toToml(conn, webPort, logLevel = 'info') {
   lines.push(`webServer.port = ${webPort}`);
   lines.push('');
 
-  for (const raw of conn.proxies || []) {
+  for (const raw of proxies || []) {
     if (!raw.enabled || !raw.name) continue;
     const p = normalizeProxy(raw);
     lines.push('[[proxies]]');
@@ -135,12 +135,13 @@ function iniValue(value) {
   return String(value);
 }
 
-export function toIni(conn, webPort, logLevel = 'info') {
-  const s = conn.server || {};
+export function toIni(server, user, proxies, webPort, logLevel = 'info') {
+  const s = server || {};
   const lines = ['[common]'];
   lines.push(`server_addr = ${s.serverAddr || '127.0.0.1'}`);
   lines.push(`server_port = ${Number(s.serverPort) || 7000}`);
   if (s.token) lines.push(`token = ${s.token}`);
+  if (user) lines.push(`user = ${user}`);
   lines.push(`log_level = ${logLevel}`);
   lines.push('admin_addr = 127.0.0.1');
   lines.push(`admin_port = ${webPort}`);
@@ -149,7 +150,7 @@ export function toIni(conn, webPort, logLevel = 'info') {
   if (s.proxyURL) lines.push(`http_proxy = ${s.proxyURL}`);
   lines.push('');
 
-  for (const raw of conn.proxies || []) {
+  for (const raw of proxies || []) {
     if (!raw.enabled || !raw.name) continue;
     const p = normalizeProxy(raw);
     lines.push(`[${p.name}]`);
@@ -187,12 +188,15 @@ export function ensureIniAdmin(raw, webPort) {
   return text.replace(/\[(common|default)\]/i, (m) => `${m}\nadmin_addr = 127.0.0.1\nadmin_port = ${webPort}`);
 }
 
-export function renderConfig(conn, webPort, logLevel) {
-  if (conn.format === 'ini') {
-    if (String(conn.raw || '').trim()) return ensureIniAdmin(conn.raw, webPort);
-    return toIni(conn, webPort, logLevel);
+export function renderConfig(data, webPort, logLevel) {
+  const server = data.server || {};
+  const user = server.user || '';
+  const proxies = data.proxies || [];
+  if (server.format === 'ini') {
+    if (String(server.raw || '').trim()) return ensureIniAdmin(server.raw, webPort);
+    return toIni(server, user, proxies, webPort, logLevel);
   }
-  return toToml(conn, webPort, logLevel);
+  return toToml(server, user, proxies, webPort, logLevel);
 }
 
 /* ------------------------- 导入：粗略解析 ------------------------- */
@@ -252,7 +256,11 @@ function applyProxyField(proxy, key, value) {
 }
 
 export function parseIni(text) {
-  const conn = { format: 'ini', server: { serverAddr: '', serverPort: 7000, authMethod: 'token', token: '', tls: true }, proxies: [] };
+  const conn = {
+    format: 'ini',
+    server: { serverAddr: '', serverPort: 7000, authMethod: 'token', token: '', tls: true, format: 'ini', raw: String(text || '') },
+    proxies: [],
+  };
   let section = '';
   let current = null;
   for (const rawLine of String(text).split(/\r?\n/)) {
@@ -293,7 +301,11 @@ export function parseIni(text) {
 }
 
 export function parseToml(text) {
-  const conn = { format: 'toml', server: { serverAddr: '', serverPort: 7000, authMethod: 'token', token: '', tls: true }, proxies: [] };
+  const conn = {
+    format: 'toml',
+    server: { serverAddr: '', serverPort: 7000, authMethod: 'token', token: '', tls: true, format: 'toml', raw: '' },
+    proxies: [],
+  };
   let current = null;
   let inPluginTable = false;
   const serverMap = {
@@ -394,8 +406,8 @@ export function parseConfig(text, format) {
   return format === 'ini' ? parseIni(text) : parseToml(text);
 }
 
-export function describe(conn) {
-  return (conn.proxies || []).map((p) => {
+export function describe(proxies) {
+  return (proxies || []).map((p) => {
     if (p.type === 'plugin') return `${p.name} · 插件 ${p.plugin}`;
     const t = proxyType(p.type);
     const local = `${p.localIP || '127.0.0.1'}:${p.localPort ?? '-'}`;

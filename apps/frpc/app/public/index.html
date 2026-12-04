@@ -12,13 +12,14 @@
       <span class="logo">frp</span>
       <div class="brand-text">
         <h1>frpc 客户端</h1>
-        <p id="brandSub">多服务端 · 多代理</p>
+        <p id="brandSub">一个服务端 · 多个代理</p>
       </div>
     </div>
     <div class="top-actions">
       <span class="chip" id="versionChip">版本 —</span>
-      <button class="btn ghost small" id="btnStopAll">全部停止</button>
-      <button class="btn primary small" id="btnStartAll">全部启动</button>
+      <button class="btn ghost small" id="btnStop">停止</button>
+      <button class="btn ghost small" id="btnReload">重载</button>
+      <button class="btn primary small" id="btnStart">启动</button>
     </div>
   </header>
 
@@ -39,13 +40,20 @@
 
     <section id="tab-config" class="panel">
       <div class="section-head">
-        <h2>连接与代理</h2>
+        <h2>服务端</h2>
         <div class="row-actions">
+          <button class="btn ghost small" id="btnPreview">预览配置</button>
           <button class="btn ghost small" id="btnImport">导入配置</button>
-          <button class="btn primary small" id="btnAddConn">新增连接</button>
+          <button class="btn primary small" id="btnSaveServer">保存服务端</button>
         </div>
       </div>
-      <div id="configList" class="stack"></div>
+      <div class="card" id="serverCard"></div>
+
+      <div class="section-head spaced">
+        <h2>代理列表</h2>
+        <button class="btn primary small" id="btnAddProxy">新增代理</button>
+      </div>
+      <div id="proxyList" class="stack"></div>
 
       <div class="section-head spaced">
         <h2>frpc 运行设置</h2>
@@ -58,11 +66,11 @@
       <div class="section-head">
         <h2>运行日志</h2>
         <div class="row-actions">
-          <select id="logConn" class="select"></select>
+          <button class="btn ghost small" id="btnClearLog">清空</button>
           <button class="btn ghost small" id="btnRefreshLog">刷新</button>
         </div>
       </div>
-      <pre id="logView" class="logbox">选择一条连接查看日志</pre>
+      <pre id="logView" class="logbox">暂无日志</pre>
     </section>
   </main>
 

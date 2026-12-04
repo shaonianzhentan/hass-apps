@@ -12,21 +12,19 @@ import { parseConfig, renderConfig } from './lib/toml.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const PORT = Number(process.env.PORT || 8099);
-const LOG_LEVEL = process.env.LOG_LEVEL || 'info';
 
 store.init();
 let data = store.load();
-const manager = new Manager(store, () => data.settings.logLevel || LOG_LEVEL);
+const manager = new Manager(() => data);
 
 /* ------------------------------ 工具函数 ------------------------------ */
 
 function json(res, code, payload) {
-  const body = JSON.stringify(payload);
   res.writeHead(code, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
   });
-  res.end(body);
+  res.end(JSON.stringify(payload));
 }
 
 function readBody(req) {
@@ -40,7 +38,7 @@ function readBody(req) {
       if (!raw) return resolve({});
       try {
         resolve(JSON.parse(raw));
-      } catch (err) {
+      } catch {
         reject(new Error('JSON 解析失败'));
       }
     });
@@ -48,27 +46,16 @@ function readBody(req) {
   });
 }
 
-function persist() {
+function persist(next) {
+  if (next) data = next;
   store.save(data);
-}
-
-function findConn(id) {
-  return data.connections.find((c) => c.id === id);
-}
-
-function nextWebPort() {
-  const used = new Set(data.connections.map((c) => c.webPort));
-  let port = 7400;
-  while (used.has(port)) port += 1;
-  return port;
 }
 
 function sanitizeProxy(input, existing = {}) {
   const type = input.type || existing.type || 'tcp';
-  const name = String(input.name ?? existing.name ?? '').trim();
   const out = {
     id: existing.id || store.newId('p'),
-    name,
+    name: String(input.name ?? existing.name ?? '').trim(),
     type,
     enabled: input.enabled ?? existing.enabled ?? true,
   };
@@ -91,40 +78,32 @@ function sanitizeProxy(input, existing = {}) {
   return out;
 }
 
-function buildConnection(input, existing) {
-  const src = { ...(existing || {}), ...input };
-  const server = {
-    serverAddr: String((input.server && input.server.serverAddr) ?? (existing && existing.server.serverAddr) ?? '').trim(),
-    serverPort: Number((input.server && input.server.serverPort) ?? (existing && existing.server.serverPort) ?? 7000) || 7000,
-    authMethod: (input.server && input.server.authMethod) || (existing && existing.server.authMethod) || 'token',
-    token: (input.server && input.server.token !== undefined ? input.server.token : existing && existing.server.token) || '',
-    tls: (input.server && input.server.tls !== undefined ? input.server.tls : existing ? existing.server.tls : true) !== false,
-    protocol: (input.server && input.server.protocol) || (existing && existing.server.protocol) || 'tcp',
-    proxyURL: (input.server && input.server.proxyURL !== undefined ? input.server.proxyURL : existing && existing.server.proxyURL) || '',
+function buildServer(input, existing) {
+  const base = existing || store.DEFAULTS.server;
+  const src = input || {};
+  const pick = (key, fallback) => (src[key] !== undefined ? src[key] : base[key] !== undefined ? base[key] : fallback);
+  return {
+    serverAddr: String(pick('serverAddr', '')).trim(),
+    serverPort: Number(pick('serverPort', 7000)) || 7000,
+    authMethod: pick('authMethod', 'token'),
+    token: pick('token', ''),
+    tls: pick('tls', true) !== false,
+    protocol: pick('protocol', 'tcp') || 'tcp',
+    proxyURL: String(pick('proxyURL', '') || '').trim(),
+    user: String(pick('user', '') || '').trim(),
+    format: pick('format', 'toml') === 'ini' ? 'ini' : 'toml',
+    raw: String(pick('raw', '') || ''),
   };
-  const conn = {
-    id: (existing && existing.id) || store.newId('c'),
-    name: String(src.name || '未命名连接').trim(),
-    enabled: src.enabled !== false,
-    format: src.format === 'ini' ? 'ini' : 'toml',
-    user: src.user || '',
-    server,
-    webPort: (existing && existing.webPort) || nextWebPort(),
-    proxies: existing ? existing.proxies : [],
-    raw: src.raw ?? (existing && existing.raw) ?? '',
-    createdAt: (existing && existing.createdAt) || Date.now(),
-  };
-  if (Array.isArray(input.proxies)) {
-    conn.proxies = input.proxies.map((p) => sanitizeProxy(p));
-  }
-  return conn;
 }
 
-function publicConn(conn) {
-  const snap = manager.snapshot(conn);
+function publicState() {
+  const snap = manager.snapshot();
   const status = snap.status && snap.status.ok ? snap.status.proxies : {};
+  const bin = versions.resolve(data.settings.frpcVersion);
   return {
-    ...conn,
+    settings: { ...data.settings },
+    server: data.server,
+    proxies: data.proxies,
     runtime: {
       running: snap.running,
       pid: snap.pid,
@@ -137,16 +116,7 @@ function publicConn(conn) {
       statusAt: snap.status ? snap.status.at : 0,
     },
     proxyStatus: status,
-    configPreview: renderConfig(conn, conn.webPort, data.settings.logLevel || LOG_LEVEL),
-  };
-}
-
-async function statePayload() {
-  await Promise.all(data.connections.filter((c) => manager.procs.has(c.id)).map((c) => manager.pollStatus(c)));
-  const bin = versions.resolve(data.settings.frpcVersion);
-  return {
-    settings: { ...data.settings },
-    connections: data.connections.map(publicConn),
+    configPreview: renderConfig(data, data.settings.adminPort, data.settings.logLevel),
     meta: { proxyTypes: PROXY_TYPES },
     versions: {
       current: data.settings.frpcVersion,
@@ -158,41 +128,91 @@ async function statePayload() {
   };
 }
 
-/* --------------------------- 自动拉起已有连接 --------------------------- */
-
-async function autostart() {
-  if (data.settings.autoStart === false) return;
-  for (const conn of data.connections) {
-    if (!conn.enabled) continue;
-    try {
-      manager.start(conn);
-    } catch (err) {
-      manager.pushLog(conn.id, `[app] 自动启动失败：${err.message}`);
-    }
-  }
-}
-
 /* ------------------------------- 路由 ------------------------------- */
 
 async function handleApi(req, res, segments) {
   const method = req.method || 'GET';
-  const [, resource, id, sub, subId] = segments;
+  const [, resource, id] = segments;
 
-  if (resource === 'state' && method === 'GET') return json(res, 200, await statePayload());
+  if (resource === 'state' && method === 'GET') {
+    if (manager.snapshot().running) await manager.pollStatus();
+    return json(res, 200, publicState());
+  }
 
-  if (resource === 'meta' && method === 'GET') {
-    const bin = versions.resolve(data.settings.frpcVersion);
-    return json(res, 200, {
-      proxyTypes: PROXY_TYPES,
-      settings: data.settings,
-      versions: {
-        current: data.settings.frpcVersion,
-        builtin: versions.builtin().version,
-        resolved: bin,
-        installed: versions.installed(),
-        arch: versions.archName(),
-      },
-    });
+  if (resource === 'logs') {
+    if (method === 'GET') return json(res, 200, { ok: true, logs: manager.logsFor(), running: manager.snapshot().running });
+    if (method === 'DELETE') {
+      manager.clearLogs();
+      return json(res, 200, { ok: true });
+    }
+  }
+
+  if (resource === 'server' && method === 'PUT' && !id) {
+    const body = await readBody(req);
+    data.server = buildServer(body, data.server);
+    persist();
+    if (manager.snapshot().running) await manager.reload();
+    return json(res, 200, { ok: true, server: data.server });
+  }
+
+  if (resource === 'server' && id === 'action' && method === 'POST') {
+    const { action } = await readBody(req);
+    if (action === 'start') return json(res, 200, { ok: true, ...manager.start() });
+    if (action === 'stop') return json(res, 200, { ok: true, ...(await manager.stop()) });
+    if (action === 'restart') return json(res, 200, { ok: true, ...(await manager.restart()) });
+    if (action === 'reload') return json(res, 200, { ok: true, ...(await manager.reload()) });
+    return json(res, 400, { ok: false, error: '未知操作' });
+  }
+
+  if (resource === 'proxies') {
+    if (id === 'bulk' && method === 'POST') {
+      const body = await readBody(req);
+      const incoming = Array.isArray(body.proxies) ? body.proxies : [];
+      const names = new Set();
+      const next = [];
+      for (const item of incoming) {
+        const proxy = sanitizeProxy(item);
+        if (!proxy.name) continue;
+        if (names.has(proxy.name)) proxy.name = `${proxy.name}-${next.length + 1}`;
+        names.add(proxy.name);
+        next.push(proxy);
+      }
+      data.proxies = next;
+      persist();
+      if (manager.snapshot().running) await manager.reload();
+      return json(res, 200, { ok: true, count: next.length });
+    }
+    if (method === 'POST' && !id) {
+      const body = await readBody(req);
+      if (!body.name) return json(res, 400, { ok: false, error: '代理名称必填' });
+      if (data.proxies.some((p) => p.name === body.name)) return json(res, 400, { ok: false, error: '代理名称重复' });
+      const proxy = sanitizeProxy(body);
+      data.proxies.push(proxy);
+      persist();
+      if (manager.snapshot().running) await manager.reload();
+      return json(res, 200, { ok: true, proxy });
+    }
+    if (id) {
+      const idx = data.proxies.findIndex((p) => p.id === id || p.name === id);
+      if (idx < 0) return json(res, 404, { ok: false, error: '代理不存在' });
+      if (method === 'PUT') {
+        const body = await readBody(req);
+        const updated = sanitizeProxy(body, data.proxies[idx]);
+        if (data.proxies.some((p, i) => i !== idx && p.name === updated.name)) {
+          return json(res, 400, { ok: false, error: '代理名称重复' });
+        }
+        data.proxies[idx] = updated;
+        persist();
+        if (manager.snapshot().running) await manager.reload();
+        return json(res, 200, { ok: true, proxy: updated });
+      }
+      if (method === 'DELETE') {
+        data.proxies.splice(idx, 1);
+        persist();
+        if (manager.snapshot().running) await manager.reload();
+        return json(res, 200, { ok: true });
+      }
+    }
   }
 
   if (resource === 'settings' && method === 'PUT') {
@@ -201,7 +221,8 @@ async function handleApi(req, res, segments) {
     if (body.releaseApi !== undefined) data.settings.releaseApi = String(body.releaseApi).trim();
     if (body.autoStart !== undefined) data.settings.autoStart = !!body.autoStart;
     if (body.logLevel !== undefined) data.settings.logLevel = String(body.logLevel);
-    if (body.panelTitle !== undefined) data.settings.panelTitle = String(body.panelTitle);
+    if (body.adminPort !== undefined) data.settings.adminPort = Number(body.adminPort) || 7400;
+    if (body.frpcVersion !== undefined) data.settings.frpcVersion = String(body.frpcVersion).trim();
     persist();
     return json(res, 200, { ok: true, settings: data.settings });
   }
@@ -215,7 +236,7 @@ async function handleApi(req, res, segments) {
     }
   }
 
-  if (resource === 'version' && sub === 'install' && method === 'POST') {
+  if (resource === 'version' && id === 'install' && method === 'POST') {
     const body = await readBody(req);
     const target = String(body.version || '').trim();
     if (!/^\d+\.\d+\.\d+$/.test(target)) return json(res, 400, { ok: false, error: '版本号格式应为 x.y.z' });
@@ -224,16 +245,14 @@ async function handleApi(req, res, segments) {
       data.settings.previousVersion = data.settings.frpcVersion;
       data.settings.frpcVersion = target;
       persist();
-      for (const conn of data.connections) {
-        if (manager.procs.has(conn.id)) await manager.restart(conn);
-      }
-      return json(res, 200, { ok: true, ...result, current: data.settings.frpcVersion });
+      const restarted = manager.snapshot().running ? await manager.restart() : null;
+      return json(res, 200, { ok: true, ...result, current: data.settings.frpcVersion, restarted: !!restarted });
     } catch (err) {
       return json(res, 500, { ok: false, error: err.message });
     }
   }
 
-  if (resource === 'version' && sub === 'rollback' && method === 'POST') {
+  if (resource === 'version' && id === 'rollback' && method === 'POST') {
     const prev = data.settings.previousVersion;
     if (!prev) return json(res, 400, { ok: false, error: '没有可回滚的版本' });
     const bin = versions.resolve(prev);
@@ -241,119 +260,23 @@ async function handleApi(req, res, segments) {
     data.settings.frpcVersion = prev;
     data.settings.previousVersion = current;
     persist();
-    const results = [];
-    for (const conn of data.connections) {
-      if (manager.procs.has(conn.id)) results.push({ id: conn.id, ...(await manager.restart(conn)) });
-    }
-    return json(res, 200, { ok: true, current: prev, fallback: bin.fallback, results });
+    const restarted = manager.snapshot().running ? await manager.restart() : null;
+    return json(res, 200, { ok: true, current: prev, fallback: bin.fallback, restarted: !!restarted });
   }
 
   if (resource === 'import' && method === 'POST') {
     const body = await readBody(req);
     const format = body.format === 'ini' ? 'ini' : 'toml';
     try {
-      const draft = parseConfig(body.raw, format);
-      const conn = buildConnection(
-        {
-          name: body.name || `导入 ${format.toUpperCase()}`,
-          format,
-          server: draft.server,
-          user: draft.user,
-          proxies: draft.proxies,
-        },
-        null,
-      );
-      if (format === 'ini') conn.raw = String(body.raw);
-      if (!conn.proxies.length && format !== 'ini') throw new Error('未解析到任何 [[proxies]] 配置');
-      return json(res, 200, { ok: true, connection: conn });
+      const parsed = parseConfig(body.raw, format);
+      if (!parsed.proxies.length && format === 'toml') throw new Error('未解析到任何 [[proxies]] 配置');
+      return json(res, 200, {
+        ok: true,
+        server: buildServer({ ...parsed.server, format, raw: format === 'ini' ? String(body.raw) : '' }, null),
+        proxies: parsed.proxies.map((p) => sanitizeProxy(p)),
+      });
     } catch (err) {
       return json(res, 400, { ok: false, error: err.message });
-    }
-  }
-
-  if (resource === 'all' && sub === 'action' && method === 'POST') {
-    const body = await readBody(req);
-    const action = body.action;
-    const results = [];
-    for (const conn of data.connections) {
-      if (action === 'start') results.push({ id: conn.id, ...manager.start(conn) });
-      else if (action === 'stop') results.push({ id: conn.id, ...(await manager.stop(conn.id)) });
-      else if (action === 'restart') results.push({ id: conn.id, ...(await manager.restart(conn)) });
-    }
-    return json(res, 200, { ok: true, results });
-  }
-
-  if (resource === 'connections') {
-    if (method === 'POST' && !id) {
-      const body = await readBody(req);
-      if (!body.name) return json(res, 400, { ok: false, error: '连接名称必填' });
-      const conn = buildConnection(body, null);
-      data.connections.push(conn);
-      persist();
-      if (conn.enabled && conn.server.serverAddr) manager.start(conn);
-      return json(res, 200, { ok: true, connection: publicConn(conn) });
-    }
-    if (id) {
-      const conn = findConn(id);
-      if (!conn) return json(res, 404, { ok: false, error: '连接不存在' });
-      if (method === 'PUT' && !sub) {
-        const body = await readBody(req);
-        const updated = buildConnection(body, conn);
-        Object.assign(conn, updated);
-        persist();
-        if (manager.procs.has(conn.id)) await manager.reload(conn);
-        return json(res, 200, { ok: true, connection: publicConn(conn) });
-      }
-      if (method === 'DELETE' && !sub) {
-        await manager.stop(conn.id);
-        data.connections = data.connections.filter((c) => c.id !== id);
-        persist();
-        return json(res, 200, { ok: true });
-      }
-      if (sub === 'action' && method === 'POST') {
-        const body = await readBody(req);
-        const action = body.action;
-        if (action === 'start') {
-          if (!conn.server.serverAddr) return json(res, 400, { ok: false, error: '服务端地址未填写' });
-          return json(res, 200, { ok: true, ...manager.start(conn) });
-        }
-        if (action === 'stop') return json(res, 200, { ok: true, ...(await manager.stop(conn.id)) });
-        if (action === 'restart') return json(res, 200, { ok: true, ...(await manager.restart(conn)) });
-        if (action === 'reload') return json(res, 200, { ok: true, ...(await manager.reload(conn)) });
-        return json(res, 400, { ok: false, error: '未知操作' });
-      }
-      if (sub === 'logs' && method === 'GET') {
-        return json(res, 200, { ok: true, logs: manager.logsFor(conn.id), running: manager.procs.has(conn.id) });
-      }
-      if (sub === 'proxies') {
-        if (method === 'POST') {
-          const body = await readBody(req);
-          if (!body.name) return json(res, 400, { ok: false, error: '代理名称必填' });
-          if (conn.proxies.some((p) => p.name === body.name)) return json(res, 400, { ok: false, error: '代理名称重复' });
-          const proxy = sanitizeProxy(body);
-          conn.proxies.push(proxy);
-          persist();
-          if (manager.procs.has(conn.id)) await manager.reload(conn);
-          return json(res, 200, { ok: true, proxy });
-        }
-        if (subId) {
-          const idx = conn.proxies.findIndex((p) => p.id === subId || p.name === subId);
-          if (idx < 0) return json(res, 404, { ok: false, error: '代理不存在' });
-          if (method === 'PUT') {
-            const body = await readBody(req);
-            conn.proxies[idx] = sanitizeProxy(body, conn.proxies[idx]);
-            persist();
-            if (manager.procs.has(conn.id)) await manager.reload(conn);
-            return json(res, 200, { ok: true, proxy: conn.proxies[idx] });
-          }
-          if (method === 'DELETE') {
-            conn.proxies.splice(idx, 1);
-            persist();
-            if (manager.procs.has(conn.id)) await manager.reload(conn);
-            return json(res, 200, { ok: true });
-          }
-        }
-      }
     }
   }
 
@@ -372,7 +295,6 @@ function serveStatic(req, res, pathname) {
     '.json': 'application/json; charset=utf-8',
     '.png': 'image/png',
     '.svg': 'image/svg+xml',
-    '.webmanifest': 'application/manifest+json',
   };
   res.writeHead(200, { 'content-type': types[ext] || 'application/octet-stream', 'cache-control': 'no-cache' });
   fs.createReadStream(file).pipe(res);
@@ -398,14 +320,16 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[frpc] 面板已启动 http://0.0.0.0:${PORT}`);
-  autostart();
+  if (data.settings.autoStart !== false && data.server.serverAddr) {
+    manager.start();
+  } else if (data.settings.autoStart !== false) {
+    manager.pushLog('[app] 还没配置服务端地址，未启动 frpc');
+  }
 });
 
 async function shutdown(signal) {
-  console.log(`[frpc] 收到 ${signal}，停止所有连接`);
-  for (const conn of data.connections) {
-    await manager.stop(conn.id, 3000);
-  }
+  console.log(`[frpc] 收到 ${signal}，停止 frpc`);
+  await manager.stop(3000);
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 4000);
 }

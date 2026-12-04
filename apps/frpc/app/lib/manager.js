@@ -4,89 +4,87 @@ import { configPath } from './store.js';
 import { renderConfig } from './toml.js';
 import * as versions from './versions.js';
 
-const MAX_LOG_LINES = 600;
+const MAX_LOG_LINES = 800;
 
 function stripAnsi(text) {
   return String(text).replace(/\u001b\[[0-9;]*m/g, '');
 }
 
+// 单连接 = 单进程：一个 frps 服务端下挂多条代理
 export class Manager {
-  constructor(store, logLevel = () => 'info') {
-    this.store = store;
-    this.logLevel = logLevel;
-    this.procs = new Map();
-    this.logs = new Map();
-    this.runtime = new Map();
+  constructor(getData) {
+    this.getData = getData;
+    this.proc = null;
+    this.logs = [];
+    this.state = { running: false, startedAt: 0, exitCode: null, error: '', pid: 0, version: '', status: null };
   }
 
-  pushLog(id, line) {
-    const buf = this.logs.get(id) || [];
+  pushLog(line) {
     for (const part of stripAnsi(line).split('\n')) {
       if (!part.trim()) continue;
-      // 面板自己每 5 秒轮询一次状态，frpc 会把这类请求也打在 info 日志里，过滤掉避免刷屏
+      // 面板每 5 秒轮询一次状态，frpc 会把这类请求打在 info 日志里，过滤掉避免刷屏
       if (part.includes('[/api/status]') || part.includes('[/api/healthz]')) continue;
-      buf.push({ t: Date.now(), line: part });
+      this.logs.push({ t: Date.now(), line: part });
     }
-    while (buf.length > MAX_LOG_LINES) buf.shift();
-    this.logs.set(id, buf);
+    while (this.logs.length > MAX_LOG_LINES) this.logs.shift();
   }
 
-  logsFor(id) {
-    return this.logs.get(id) || [];
+  logsFor() {
+    return this.logs;
   }
 
-  rt(id) {
-    if (!this.runtime.has(id)) {
-      this.runtime.set(id, { running: false, startedAt: 0, exitCode: null, error: '', status: null, pid: 0 });
-    }
-    return this.runtime.get(id);
+  clearLogs() {
+    this.logs = [];
   }
 
-  writeConfig(conn) {
-    const level = this.logLevel();
-    const file = configPath(conn);
-    fs.writeFileSync(file, renderConfig(conn, conn.webPort, level));
+  writeConfig() {
+    const data = this.getData();
+    const format = data.server.format === 'ini' ? 'ini' : 'toml';
+    const file = configPath(format);
+    fs.writeFileSync(file, renderConfig(data, data.settings.adminPort, data.settings.logLevel));
     return file;
   }
 
-  start(conn) {
-    if (this.procs.has(conn.id)) return { ok: true, already: true };
-    const rt = this.rt(conn.id);
-    const file = this.writeConfig(conn);
-    const bin = versions.resolve(conn.version || this.store.load().settings.frpcVersion);
-    if (bin.fallback) this.pushLog(conn.id, `[app] 指定版本不可用，回退到内置 ${bin.version}`);
-    this.pushLog(conn.id, `[app] 启动 ${bin.path} -c ${file}`);
+  start() {
+    if (this.proc) return { ok: true, already: true };
+    const data = this.getData();
+    if (!data.server.serverAddr) return { ok: false, error: '服务端地址未填写' };
+    const file = this.writeConfig();
+    const bin = versions.resolve(data.settings.frpcVersion);
+    if (bin.fallback) this.pushLog(`[app] 指定版本 ${data.settings.frpcVersion} 不可用，回退到内置 ${bin.version}`);
+    this.pushLog(`[app] 启动 ${bin.path} -c ${file}`);
 
     const proc = spawn(bin.path, ['-c', file], { stdio: ['ignore', 'pipe', 'pipe'] });
-    this.procs.set(conn.id, proc);
-    rt.running = true;
-    rt.startedAt = Date.now();
-    rt.pid = proc.pid || 0;
-    rt.exitCode = null;
-    rt.error = '';
-    rt.version = bin.version;
+    this.proc = proc;
+    this.configFile = file;
+    this.state.running = true;
+    this.state.startedAt = Date.now();
+    this.state.pid = proc.pid || 0;
+    this.state.exitCode = null;
+    this.state.error = '';
+    this.state.version = bin.version;
+    this.state.status = null;
 
-    proc.stdout.on('data', (d) => this.pushLog(conn.id, d.toString()));
-    proc.stderr.on('data', (d) => this.pushLog(conn.id, d.toString()));
+    proc.stdout.on('data', (d) => this.pushLog(d.toString()));
+    proc.stderr.on('data', (d) => this.pushLog(d.toString()));
     proc.on('error', (err) => {
-      rt.error = err.message;
-      this.pushLog(conn.id, `[app] 进程错误：${err.message}`);
+      this.state.error = err.message;
+      this.pushLog(`[app] 进程错误：${err.message}`);
     });
     proc.on('exit', (code, signal) => {
-      this.procs.delete(conn.id);
-      rt.running = false;
-      rt.exitCode = code;
-      rt.status = null;
-      this.pushLog(conn.id, `[app] 进程退出 code=${code} signal=${signal || '-'}`);
+      this.proc = null;
+      this.state.running = false;
+      this.state.exitCode = code;
+      this.state.status = null;
+      this.pushLog(`[app] 进程退出 code=${code} signal=${signal || '-'}`);
     });
 
-    return { ok: true, pid: rt.pid, binary: bin.version, fallback: !!bin.fallback };
+    return { ok: true, pid: this.state.pid, binary: bin.version, fallback: !!bin.fallback };
   }
 
-  async stop(id, timeoutMs = 4000) {
-    const proc = this.procs.get(id);
+  async stop(timeoutMs = 4000) {
+    const proc = this.proc;
     if (!proc) return { ok: true, already: true };
-    const rt = this.rt(id);
     await new Promise((resolve) => {
       let done = false;
       const finish = () => {
@@ -105,19 +103,25 @@ export class Manager {
         finish();
       }, timeoutMs);
     });
-    rt.running = false;
+    this.state.running = false;
     return { ok: true };
   }
 
-  async restart(conn) {
-    await this.stop(conn.id);
-    return this.start(conn);
+  async restart() {
+    await this.stop();
+    return this.start();
   }
 
-  async reload(conn) {
-    const file = this.writeConfig(conn);
-    const bin = versions.resolve(conn.version || this.store.load().settings.frpcVersion);
-    if (!this.procs.has(conn.id)) return this.start(conn);
+  async reload() {
+    const data = this.getData();
+    if (!this.proc) return this.start();
+    const file = this.writeConfig();
+    // frpc reload 只会重读它启动时用的那个文件，格式（toml/ini）变了就必须重启
+    if (this.configFile && this.configFile !== file) {
+      this.pushLog('[app] 配置格式已切换，改为重启');
+      return { ...(await this.restart()), mode: 'restart', reason: 'format-changed' };
+    }
+    const bin = versions.resolve(data.settings.frpcVersion);
     try {
       await new Promise((resolve, reject) => {
         const p = spawn(bin.path, ['reload', '-c', file], { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -132,21 +136,21 @@ export class Manager {
           } catch {}
         }, 15000);
       });
-      this.pushLog(conn.id, '[app] 配置已热加载');
+      this.pushLog('[app] 配置已热加载');
       return { ok: true, mode: 'reload' };
     } catch (err) {
-      this.pushLog(conn.id, `[app] 热加载失败，改为重启：${err.message}`);
-      return { ...(await this.restart(conn)), mode: 'restart', reason: err.message };
+      this.pushLog(`[app] 热加载失败，改为重启：${err.message}`);
+      return { ...(await this.restart()), mode: 'restart', reason: err.message };
     }
   }
 
-  async pollStatus(conn) {
-    const rt = this.rt(conn.id);
-    if (!this.procs.has(conn.id)) {
-      rt.status = null;
-      return rt;
+  async pollStatus() {
+    if (!this.proc) {
+      this.state.status = null;
+      return this.state;
     }
-    const url = `http://127.0.0.1:${conn.webPort}/api/status`;
+    const data = this.getData();
+    const url = `http://127.0.0.1:${data.settings.adminPort}/api/status`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1500);
     try {
@@ -168,25 +172,29 @@ export class Manager {
           };
         }
       }
-      rt.status = { at: Date.now(), proxies, ok: true };
+      this.state.status = { at: Date.now(), proxies, ok: true };
     } catch (err) {
-      rt.status = { at: Date.now(), proxies: {}, ok: false, error: err.name === 'AbortError' ? '管理接口超时' : err.message };
+      this.state.status = {
+        at: Date.now(),
+        proxies: {},
+        ok: false,
+        error: err.name === 'AbortError' ? '管理接口超时' : err.message,
+      };
     } finally {
       clearTimeout(timer);
     }
-    return rt;
+    return this.state;
   }
 
-  snapshot(conn) {
-    const rt = this.rt(conn.id);
+  snapshot() {
     return {
-      running: !!this.procs.has(conn.id),
-      pid: rt.pid,
-      startedAt: rt.startedAt,
-      exitCode: rt.exitCode,
-      error: rt.error,
-      version: rt.version,
-      status: rt.status,
+      running: !!this.proc,
+      pid: this.state.pid,
+      startedAt: this.state.startedAt,
+      exitCode: this.state.exitCode,
+      error: this.state.error,
+      version: this.state.version,
+      status: this.state.status,
     };
   }
 }

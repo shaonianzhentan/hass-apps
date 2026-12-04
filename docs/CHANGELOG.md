@@ -1,5 +1,27 @@
 # 变更记录
 
+## 2026-12-04
+
+- `apps/frpc` 版本 0.1.0 → 0.2.0：架构从「多连接（多 frps）」收敛为「单服务端 + 多代理」。
+  原因：需求方明确「只支持配置一个连接服务器的实例，然后就是多个连接项」，避免一个应用里多 frps 造成状态与版本混乱。
+  改动：
+  - `app/lib/store.js`：数据结构改为 `{settings, server, proxies}`，数据文件 `/data/config.json`；读取时自动把 v0.1.0 的 `connections[0]` 迁移成单连接结构。
+  - `app/lib/manager.js`：单进程单例，去掉 id 参数；新增「配置文件路径变化（TOML↔INI）时强制重启」判断——`frpc reload` 只会重读启动时那个文件。
+  - `app/lib/toml.js`：`toToml/toIni/renderConfig` 改为接收 `(server, user, proxies, webPort, logLevel)`；INI/TOML 解析结果补 `format`/`raw`。
+  - `app/server.js`：路由收敛为 `/api/state`、`/api/server`、`/api/server/action`、`/api/proxies`、`/api/proxies/bulk`、`/api/settings`、`/api/logs`、`/api/releases`、`/api/version/install|rollback`、`/api/import`；保留 ingress 前缀剥离。
+  - 前端 `app/public/{index.html,app.js}`：顶部改为全局「启动/停止/重载」，配置页为「服务端表单 + 代理列表 + 运行设置」；INI 原文模式下代理行来自状态接口并按只读展示。
+  - `config.yaml`、`app/package.json` 版本号 0.2.0，描述更新。
+  验证（本机 Windows，frpc/frps 0.72.0）：
+  - 单服务端 + 两条 TCP 代理启动，管理接口 `apiOk=true`，两条 `running`，经隧道 `18080` 访问面板返回 200。
+  - 编辑代理 remotePort 后热加载：日志出现 `/api/reload code [200]`、`proxy removed/added`，状态随即恢复。
+  - TOML 切 INI 原文：自动重启，磁盘落下 `frpc.ini` 且含自动补的 `admin_port=7400`，状态只剩 INI 里定义的代理；切回 TOML 后两条代理恢复。
+  - 导入解析：TOML（含 tcpmux 多域名）解析出服务端 + 2 条代理，字段正确。
+  - `/api/releases` 拉取 GitHub 成功（100 条）。
+  - 修复前端首屏 `renderServerCard()` 在 `state.data` 未加载时调用导致整页白屏的报错。
+  - 无头浏览器截图确认概览/配置/日志三页渲染正常，`docs/preview-frpc.png` 更新为 0.2.0 配置页。
+  改动文件：`apps/frpc/**`、`docs/preview-frpc.png`。
+  备份：改动前代码在 git 提交 `38ae5cb`，可随时 `git show` 取回。
+
 ## 2026-12-03
 
 - 新建仓库骨架：`repository.json`、`apps/` 目录约定、`docs/`、构建工作流。
