@@ -15,18 +15,49 @@ jobs:
   meta:
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.read.outputs.version }}
-      slug: ${{ steps.read.outputs.slug }}
-      archs: ${{ steps.read.outputs.archs }}
+      matrix: ${{ steps.scan.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
-      - id: read
+      - id: scan
         run: |
-          VERSION=$(grep -E '^version:' apps/frpc/config.yaml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
-          SLUG=$(grep -E '^slug:' apps/frpc/config.yaml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "slug=$SLUG" >> "$GITHUB_OUTPUT"
-          echo "archs=[\"amd64\",\"aarch64\"]" >> "$GITHUB_OUTPUT"
+          python3 - "$GITHUB_OUTPUT" <<'PY'
+          import glob, json, os, re, sys
+
+          out = sys.argv[1]
+          include = []
+          for cfg in sorted(glob.glob('apps/*/config.yaml')):
+              app = cfg.split('/')[1]
+              text = open(cfg, encoding='utf-8').read()
+
+              def grab(key):
+                  match = re.search(r'^%s:\s*"?([^"\n]+)"?\s*$' % key, text, re.M)
+                  return match.group(1).strip() if match else ''
+
+              version = grab('version')
+              slug = grab('slug') or app
+
+              build_file = f'apps/{app}/build.yaml'
+              build_from = {'amd64': 'node:20-alpine', 'aarch64': 'node:20-alpine'}
+              if os.path.exists(build_file):
+                  raw = open(build_file, encoding='utf-8').read()
+                  for arch in ('amd64', 'aarch64'):
+                      match = re.search(r'^  %s:\s*(.+)$' % arch, raw, re.M)
+                      if match:
+                          build_from[arch] = match.group(1).strip()
+
+              for arch, platform in (('amd64', 'linux/amd64'), ('aarch64', 'linux/arm64')):
+                  include.append({
+                      'app': app,
+                      'slug': slug,
+                      'version': version,
+                      'arch': arch,
+                      'platform': platform,
+                      'build_from': build_from[arch],
+                  })
+
+          with open(out, 'a', encoding='utf-8') as handle:
+              handle.write('matrix=' + json.dumps({'include': include}) + '\n')
+          PY
 
   build:
     needs: meta
@@ -35,12 +66,8 @@ jobs:
       contents: read
       packages: write
     strategy:
-      matrix:
-        include:
-          - arch: amd64
-            platform: linux/amd64
-          - arch: aarch64
-            platform: linux/arm64
+      fail-fast: false
+      matrix: ${{ fromJson(needs.meta.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -56,15 +83,14 @@ jobs:
       - name: Build and push
         uses: docker/build-push-action@v6
         with:
-          context: apps/frpc
+          context: apps/${{ matrix.app }}
           platforms: ${{ matrix.platform }}
           push: true
           build-args: |
-            BUILD_FROM=node:20-alpine
+            BUILD_FROM=${{ matrix.build_from }}
             BUILD_ARCH=${{ matrix.arch }}
-            FRPC_VERSION=0.72.0
           tags: |
-            ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.arch }}-${{ needs.meta.outputs.slug }}:${{ needs.meta.outputs.version }}
-            ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.arch }}-${{ needs.meta.outputs.slug }}:latest
-          cache-from: type=gha,scope=${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+            ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.arch }}-${{ matrix.app }}:${{ matrix.version }}
+            ${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ matrix.arch }}-${{ matrix.app }}:latest
+          cache-from: type=gha,scope=${{ matrix.app }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.app }}-${{ matrix.arch }}
