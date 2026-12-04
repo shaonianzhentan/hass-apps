@@ -15,6 +15,7 @@ https://github.com/shaonianzhentan/hass-apps
 | 应用 | 目录 | 版本 | 说明 |
 | --- | --- | --- | --- |
 | frpc 客户端 | `apps/frpc` | 0.5.0 | 单服务端多代理的 frp 客户端，带面板 |
+| 浏览器凭据库 | `apps/browser-vault` | 0.1.0 | 一份共享浏览器，按需启动、扫码登录、对外按域名给 cookie |
 
 ## 目录约定
 

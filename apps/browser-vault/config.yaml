@@ -1,0 +1,26 @@
+name: 浏览器凭据库
+version: "0.1.0"
+slug: "browser_vault"
+description: 一份共享浏览器：按需启动、扫码登录、对外按域名提供 cookie
+url: https://github.com/shaonianzhentan/hass-apps/tree/main/apps/browser-vault
+arch:
+  - amd64
+  - aarch64
+init: false
+startup: services
+boot: auto
+host_network: true
+ingress: true
+ingress_port: 8765
+panel_icon: mdi:key-variant
+panel_title: 浏览器凭据库
+watchdog: "tcp://[HOST]:[PORT:8765]"
+options:
+  idle_timeout: 15
+  display_width: 1280
+  display_height: 800
+schema:
+  idle_timeout: int(1,240)
+  display_width: int(800,2560)
+  display_height: int(600,1600)
+image: "ghcr.io/shaonianzhentan/{arch}-browser-vault"

@@ -1,0 +1,157 @@
+import { WebSocket } from 'ws';
+
+const DEBUG_PORT = Number(process.env.CHROME_DEBUG_PORT || 9222);
+
+async function endpoint(pathname, timeout = 3000) {
+  const response = await fetch(`http://127.0.0.1:${DEBUG_PORT}/${pathname}`, {
+    signal: AbortSignal.timeout(timeout),
+  });
+  if (!response.ok) throw new Error(`CDP ${pathname} ${response.status}`);
+  return response.json();
+}
+
+class Client {
+  constructor(url) {
+    this.url = url;
+    this.socket = null;
+    this.seq = 0;
+    this.pending = new Map();
+  }
+
+  connect() {
+    return new Promise((resolve, reject) => {
+      const socket = new WebSocket(this.url, { perMessageDeflate: false, handshakeTimeout: 4000 });
+      this.socket = socket;
+      socket.on('open', resolve);
+      socket.on('error', reject);
+      socket.on('message', (raw) => {
+        let msg;
+        try {
+          msg = JSON.parse(raw.toString());
+        } catch {
+          return;
+        }
+        const item = this.pending.get(msg.id);
+        if (!item) return;
+        this.pending.delete(msg.id);
+        clearTimeout(item.timer);
+        if (msg.error) item.reject(new Error(msg.error.message || 'CDP error'));
+        else item.resolve(msg.result);
+      });
+      socket.on('close', () => {
+        for (const [, item] of this.pending) {
+          clearTimeout(item.timer);
+          item.reject(new Error('CDP 连接已关闭'));
+        }
+        this.pending.clear();
+      });
+    });
+  }
+
+  send(method, params = {}, timeout = 8000) {
+    const id = ++this.seq;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`CDP ${method} 超时`));
+      }, timeout);
+      this.pending.set(id, { resolve, reject, timer });
+      this.socket.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  close() {
+    try {
+      this.socket?.close();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+async function withClient(pathname, fn) {
+  const info = await endpoint(pathname);
+  const client = new Client(info.webSocketDebuggerUrl);
+  await client.connect();
+  try {
+    return await fn(client, info);
+  } finally {
+    client.close();
+  }
+}
+
+/** 浏览器级接口：读全部 cookie（含 HttpOnly） */
+export async function getAllCookies() {
+  const result = await withClient('json/version', (client) => client.send('Storage.getCookies', {}));
+  return result.cookies || [];
+}
+
+/** 页面级接口：当前页面地址、跳转、截图 */
+async function withPage(fn) {
+  const targets = await endpoint('json/list');
+  let page = targets.find((item) => item.type === 'page' && item.webSocketDebuggerUrl);
+  if (!page) {
+    await withClient('json/version', (client) =>
+      client.send('Target.createTarget', { url: 'about:blank' }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const again = await endpoint('json/list');
+    page = again.find((item) => item.type === 'page' && item.webSocketDebuggerUrl);
+  }
+  if (!page) throw new Error('找不到浏览器页面');
+  const client = new Client(page.webSocketDebuggerUrl);
+  await client.connect();
+  try {
+    return await fn(client, page);
+  } finally {
+    client.close();
+  }
+}
+
+export async function navigate(url) {
+  return withPage(async (client) => {
+    const result = await client.send('Page.navigate', { url });
+    return result;
+  });
+}
+
+export async function currentUrl() {
+  return withPage(async (client) => {
+    try {
+      const result = await client.send('Runtime.evaluate', { expression: 'location.href', returnByValue: true });
+      return result.result?.value || '';
+    } catch {
+      return '';
+    }
+  });
+}
+
+export async function screenshot() {
+  return withPage(async (client) => {
+    const result = await client.send('Page.captureScreenshot', { format: 'png', quality: 80 }, 12000);
+    return result.data || '';
+  });
+}
+
+export async function browserReady(timeout = 20000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    try {
+      const info = await endpoint('json/version', 1500);
+      if (info && info.webSocketDebuggerUrl) return info;
+    } catch {
+      /* 还没起来 */
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  throw new Error('浏览器调试端口没有就绪');
+}
+
+export async function browserAlive() {
+  try {
+    const info = await endpoint('json/version', 1200);
+    return !!(info && info.webSocketDebuggerUrl);
+  } catch {
+    return false;
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "hass-apps-browser-vault",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Home Assistant app: shared browser for login credentials",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

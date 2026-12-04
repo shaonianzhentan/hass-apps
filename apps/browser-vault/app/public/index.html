@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>浏览器凭据库</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">key</span>
+      <div class="brand-text">
+        <h1>浏览器凭据库</h1>
+        <p id="brandSub">一份共享登录态 · 按需启动</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button class="btn ghost small" id="btnBack" hidden>← 返回</button>
+      <span class="chip" id="versionChip">版本 —</span>
+      <button class="btn ghost small" id="btnStop">关闭浏览器</button>
+      <button class="btn primary small" id="btnStart">启动浏览器</button>
+    </div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="sites">站点</button>
+    <button class="tab" data-tab="api">接口</button>
+    <button class="tab" data-tab="logs">日志</button>
+  </nav>
+
+  <main>
+    <section id="tab-sites" class="panel active">
+      <div class="card">
+        <div class="browser-head">
+          <div class="status-line">
+            <i class="dot" id="browserDot"></i>
+            <strong id="browserTitle">浏览器未启动</strong>
+            <span class="muted" id="browserMeta"></span>
+          </div>
+          <div class="row-actions">
+            <button class="btn ghost small" id="btnScreenshot">截图</button>
+            <button class="btn ghost small" id="btnOpenWindow">新窗口打开画面</button>
+          </div>
+        </div>
+
+        <div class="open-row">
+          <input id="openUrl" class="input" placeholder="输入任意网址，例如 https://work.weixin.qq.com/" />
+          <button class="btn primary small" id="btnOpenUrl">打开</button>
+        </div>
+
+        <div class="screen-wrap" id="screenWrap" hidden>
+          <iframe id="novncFrame" title="浏览器画面"></iframe>
+        </div>
+        <p class="muted hint" id="screenHint">启动浏览器后这里会显示画面，可以直接在画面上扫码或输入账号。</p>
+      </div>
+
+      <div class="section-head spaced">
+        <h2>站点</h2>
+        <span class="muted" id="sitesHint">所有站点共用一份登录态</span>
+      </div>
+      <div id="siteList" class="stack"></div>
+
+      <div class="card add-row">
+        <input id="newDomain" class="input" placeholder="域名，例如 music.163.com" />
+        <input id="newLoginUrl" class="input" placeholder="登录页（可留空）" />
+        <button class="btn ghost small" id="btnAddSite">添加站点</button>
+      </div>
+    </section>
+
+    <section id="tab-api" class="panel">
+      <div class="section-head">
+        <h2>调用地址</h2>
+        <span class="muted">同机直连，不依赖 IP</span>
+      </div>
+      <div class="card kv" id="apiCard"></div>
+
+      <div class="section-head spaced">
+        <h2>先看这几条</h2>
+      </div>
+      <div class="card">
+        <ul class="tips">
+          <li>取整段 cookie：<code>GET /api/cookie-header?domain=music.163.com</code></li>
+          <li>取结构体 cookie：<code>GET /api/cookies?domain=music.163.com</code></li>
+          <li>判断是否登录：<code>GET /api/check?domain=music.163.com</code></li>
+          <li>直接把浏览器拉到登录页：<code>POST /api/open {"domain":"music.163.com"}</code></li>
+          <li>鉴权头：<code>X-Vault-Token: &lt;token&gt;</code></li>
+        </ul>
+      </div>
+
+      <div class="section-head spaced">
+        <h2>推送目标（webhook）</h2>
+        <span class="muted">集成启动时自动登记</span>
+      </div>
+      <div id="hookList" class="stack"></div>
+    </section>
+
+    <section id="tab-logs" class="panel">
+      <div class="section-head">
+        <h2>运行日志</h2>
+        <div class="row-actions">
+          <button class="btn ghost small" id="btnClearLog">清空</button>
+          <button class="btn ghost small" id="btnRefresh">刷新</button>
+        </div>
+      </div>
+      <pre id="logView" class="logbox">暂无日志</pre>
+    </section>
+  </main>
+
+  <div class="modal-mask" id="modalMask" hidden>
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="modalTitle">提示</h3>
+        <button class="icon-btn" id="modalClose">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-foot">
+        <button class="btn primary" id="modalOk">知道了</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

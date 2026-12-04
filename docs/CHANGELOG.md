@@ -1,5 +1,25 @@
 # 变更记录
 
+## 2026-12-04（browser-vault 0.1.0）
+
+- 新增应用 `apps/browser-vault`（显示名「浏览器凭据库」）：给 HA 跑一台共享浏览器，登录一次、按域名对外提供 cookie。
+  原因：media_hub 需要网易云 `MUSIC_U`、喜马拉雅登录态等 cookie，现在靠手动复制粘贴，频繁失效；希望由一台浏览器统一登录并对外供凭据。
+  改动：
+  - `config.yaml`：`slug: browser_vault`，`host_network: true`，ingress 面板走 8765，`ports` 由宿主网络直接暴露 8765/8766，选项 `idle_timeout`（默认 15 分钟）/`display_width`/`display_height`。
+  - `Dockerfile`：`node:20-bookworm-slim` + Debian chromium、Xvfb、x11vnc、noVNC、websockify、`fonts-noto-cjk`；`ws` 依赖。
+  - `app/lib/cookies.js`：域名匹配、cookie 头拼装、内置登录配方（网易云 `MUSIC_U`、喜马拉雅 `token`、B 站 `SESSDATA`、企业微信 `wwrtx.sid`）。
+  - `app/lib/cdp.js`：只用 CDP（`Storage.getCookies` / `Page.navigate` / `Page.captureScreenshot`），不引入 Playwright，镜像更小。
+  - `app/lib/browser.js`：按需拉起 Xvfb + Chromium + x11vnc + websockify，空闲自动停、停之前先导出快照；清理上次残留的 `SingletonLock`。
+  - `app/lib/push.js`：用加载项自带的 `SUPERVISOR_TOKEN` POST 到 `http://supervisor/core/api/webhook/<id>`，地址不随宿主 IP 变化。
+  - `app/server.js`：接口（health/state/sites/open/cookies/cookie-header/check/snapshot/hooks/push/browser）、token 鉴权（ingress 由 HA 鉴权、直连需 token 或 cookie）、面板同端口托管。
+  - `app/public/*`：浅色主题面板，站点列表 + 任意网址打开 + 内嵌 noVNC（HTTPS 下降级为新窗口）。
+  - 根 `README.md` 应用清单加一行。
+  验证（本机 Windows，node 22）：
+  - `node --check` 全部通过；仓库内 `npm install ws` 后起 8799 端口自测：`/api/health` 免鉴权 200、无 token 调 `/api/cookies` 401、带 token 取空快照 200、站点增删 200、面板注入 token 后渲染正常（无头 Chrome 截图确认）。
+  - 浏览器启停、CDP 取 cookie、noVNC 画面需在 HA 真机（amd64/aarch64 镜像）上复核。
+  改动文件：`apps/browser-vault/**`、`README.md`、`.gitignore`。
+  备份：新增目录，无历史版本；frpc 仍为 0.5.0（提交 `2ad0877`）。
+
 ## 2026-12-04（0.5.0）
 
 - `apps/frpc` 版本 0.4.0 → 0.5.0：修正「← 返回」的去向。
