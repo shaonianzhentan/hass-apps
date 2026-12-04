@@ -1,5 +1,16 @@
 # 变更记录
 
+## 2026-12-04（0.5.0）
+
+- `apps/frpc` 版本 0.4.0 → 0.5.0：修正「← 返回」的去向。
+  原因：0.4.0 的返回直接跳 HA 首页，用户真实诉求是回到上一个页面（比如进来之前的加载项详情页）。
+  改动：
+  - `app/public/app.js`：返回逻辑改为优先 `window.top.history.back()`（面板与 HA 同源，可直接操作顶层窗口历史），顶层没有历史时退回自身 `history.back()`，两处都没有历史才兜底跳 `/`。
+  - `config.yaml`、`app/package.json`、根 `README.md` 版本号 → 0.5.0。
+  验证：`node --check` 通过；本地 8099 起面板，ingress 路径（`/api/hassio_ingress/faketoken/`）下页面与 `app.js` 正常返回，按钮显示条件未变；顶层历史的真实回退行为需在 HA 真机上确认。
+  改动文件：`apps/frpc/app/public/app.js`、`apps/frpc/config.yaml`、`apps/frpc/app/package.json`、`README.md`。
+  备份：0.4.0 代码在 git 提交 `f506603`。
+
 ## 2026-12-04（0.4.0）
 
 - `apps/frpc` 版本 0.3.0 → 0.4.0：面板右上角加「← 返回」。

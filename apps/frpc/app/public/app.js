@@ -511,22 +511,45 @@ function openPreviewModal() {
 
 /* ------------------------------- 返回 ------------------------------- */
 
-// ingress 面板被嵌在 HA 页面的 iframe 里，页内没有返回入口，这里补一个
+// ingress 面板被嵌在 HA 页面的 iframe 里，页内没有返回入口，这里补一个。
+// 优先退回上一页（加载项详情等），只有确实没有历史时才回 HA 首页。
 const ingressMatch = location.pathname.match(/\/api\/hassio_ingress\/[^/]+/);
 if (ingressMatch) {
   const back = el('btnBack');
   back.hidden = false;
   back.onclick = () => {
+    // 面板与 HA 前端同源（同一个 host、都在 /api/hassio_ingress 下），
+    // 所以可以直接操作顶层窗口的历史，回到进入面板前的那个页面
+    try {
+      if (window.top && window.top !== window && window.top.history.length > 1) {
+        window.top.history.back();
+        // 真的回退了的话，这个 iframe 会被卸载、下面的定时器不会执行；
+        // 还活着说明历史是空的或回退没生效，兜底去首页
+        setTimeout(() => {
+          try {
+            window.top.location.href = '/';
+          } catch {
+            window.location.href = '/';
+          }
+        }, 1500);
+        return;
+      }
+    } catch {
+      // 拿不到顶层窗口，退回自己的历史
+    }
+    if (history.length > 1) {
+      history.back();
+      return;
+    }
     try {
       if (window.top && window.top !== window) {
         window.top.location.href = '/';
         return;
       }
     } catch {
-      // 跨域拿不到 top，退回到浏览器历史
+      // 忽略
     }
-    if (history.length > 1) history.back();
-    else window.location.href = '/';
+    window.location.href = '/';
   };
 }
 
