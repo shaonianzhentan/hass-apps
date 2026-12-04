@@ -8,10 +8,21 @@ import { Manager } from './lib/manager.js';
 import * as versions from './lib/versions.js';
 import { PROXY_TYPES, proxyType } from './lib/schema.js';
 import { parseConfig, renderConfig } from './lib/toml.js';
+import { validate } from './lib/validate.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const PORT = Number(process.env.PORT || 8099);
+
+function appVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+    return pkg.version || '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+const APP_VERSION = appVersion();
 
 store.init();
 let data = store.load();
@@ -101,6 +112,7 @@ function publicState() {
   const status = snap.status && snap.status.ok ? snap.status.proxies : {};
   const bin = versions.resolve(data.settings.frpcVersion);
   return {
+    appVersion: APP_VERSION,
     settings: { ...data.settings },
     server: data.server,
     proxies: data.proxies,
@@ -116,6 +128,7 @@ function publicState() {
       statusAt: snap.status ? snap.status.at : 0,
     },
     proxyStatus: status,
+    validation: validate(data),
     configPreview: renderConfig(data, data.settings.adminPort, data.settings.logLevel),
     meta: { proxyTypes: PROXY_TYPES },
     versions: {
@@ -151,16 +164,29 @@ async function handleApi(req, res, segments) {
     const body = await readBody(req);
     data.server = buildServer(body, data.server);
     persist();
-    if (manager.snapshot().running) await manager.reload();
-    return json(res, 200, { ok: true, server: data.server });
+    const check = validate(data);
+    // 配置不完整时不下发，正在跑的 frpc 保持原样
+    if (manager.snapshot().running && check.ok) await manager.reload();
+    return json(res, 200, { ok: true, server: data.server, validation: check });
   }
 
   if (resource === 'server' && id === 'action' && method === 'POST') {
     const { action } = await readBody(req);
-    if (action === 'start') return json(res, 200, { ok: true, ...manager.start() });
+    if (action === 'start') {
+      const res1 = manager.start();
+      return json(res, res1.ok ? 200 : 400, { ...res1 });
+    }
     if (action === 'stop') return json(res, 200, { ok: true, ...(await manager.stop()) });
-    if (action === 'restart') return json(res, 200, { ok: true, ...(await manager.restart()) });
-    if (action === 'reload') return json(res, 200, { ok: true, ...(await manager.reload()) });
+    if (action === 'restart') {
+      const check = validate(data);
+      if (!check.ok) return json(res, 400, { ok: false, error: check.problems[0], problems: check.problems });
+      return json(res, 200, { ok: true, ...(await manager.restart()) });
+    }
+    if (action === 'reload') {
+      const check = validate(data);
+      if (!check.ok) return json(res, 400, { ok: false, error: check.problems[0], problems: check.problems });
+      return json(res, 200, { ok: true, ...(await manager.reload()) });
+    }
     return json(res, 400, { ok: false, error: '未知操作' });
   }
 
@@ -320,11 +346,13 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`[frpc] 面板已启动 http://0.0.0.0:${PORT}`);
-  if (data.settings.autoStart !== false && data.server.serverAddr) {
-    manager.start();
-  } else if (data.settings.autoStart !== false) {
-    manager.pushLog('[app] 还没配置服务端地址，未启动 frpc');
+  if (data.settings.autoStart === false) return;
+  const check = validate(data);
+  if (!check.ok) {
+    manager.pushLog(`[app] 配置未完成，没有自动启动：${check.problems.join('；')}`);
+    return;
   }
+  manager.start();
 });
 
 async function shutdown(signal) {

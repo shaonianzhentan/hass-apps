@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { configPath } from './store.js';
 import { renderConfig } from './toml.js';
 import * as versions from './versions.js';
+import { validate } from './validate.js';
 
 const MAX_LOG_LINES = 800;
 
@@ -48,7 +49,13 @@ export class Manager {
   start() {
     if (this.proc) return { ok: true, already: true };
     const data = this.getData();
-    if (!data.server.serverAddr) return { ok: false, error: '服务端地址未填写' };
+    const check = validate(data);
+    if (!check.ok) {
+      const error = check.problems[0] || '配置未完成';
+      this.state.error = error;
+      this.pushLog(`[app] 拒绝启动：${check.problems.join('；')}`);
+      return { ok: false, error, problems: check.problems };
+    }
     const file = this.writeConfig();
     const bin = versions.resolve(data.settings.frpcVersion);
     if (bin.fallback) this.pushLog(`[app] 指定版本 ${data.settings.frpcVersion} 不可用，回退到内置 ${bin.version}`);

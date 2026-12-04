@@ -6,6 +6,7 @@ const state = {
 };
 
 const el = (id) => document.getElementById(id);
+let firstLoad = true;
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -84,6 +85,26 @@ function targetOf(p) {
 }
 
 /* ------------------------------- 渲染 ------------------------------- */
+
+function renderNotice() {
+  const v = state.data.validation || { ok: true, problems: [] };
+  for (const [id, withButton] of [['overviewNotice', true], ['configNotice', false]]) {
+    const box = el(id);
+    if (!box) continue;
+    if (v.ok) {
+      box.innerHTML = '';
+      continue;
+    }
+    const title = state.data.runtime.running ? '配置有变动，但还没下发' : '还不能启动，先把配置补全';
+    box.innerHTML = `<div class="notice">
+      <div>
+        <div class="notice-title">${title}</div>
+        <ul>${v.problems.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>
+      </div>
+      ${withButton ? '<div class="spacer"></div><button class="btn ghost small" data-act="gotoconfig">去配置</button>' : ''}
+    </div>`;
+  }
+}
 
 function renderOverview() {
   const list = el('overviewList');
@@ -513,6 +534,10 @@ document.addEventListener('click', async (event) => {
   const act = target.dataset.act;
   const pid = target.dataset.pid;
   try {
+    if (act === 'gotoconfig') {
+      setTab('config');
+      return;
+    }
     if (act === 'editproxy') {
       return openProxyModal(state.data.proxies.find((p) => p.id === pid));
     }
@@ -535,6 +560,8 @@ async function serverAction(action) {
     await refresh(true);
   } catch (err) {
     toast(err.message, true);
+    if (action === 'start' || action === 'restart' || action === 'reload') setTab('config');
+    await refresh();
   }
 }
 
@@ -555,10 +582,11 @@ el('btnSaveServer').onclick = async () => {
   };
   if (!payload.serverAddr) return toast('服务端地址必填', true);
   try {
-    await api('server', { method: 'PUT', body: payload });
-    toast('服务端已保存');
+    const res = await api('server', { method: 'PUT', body: payload });
+    const check = res.validation || { ok: true, problems: [] };
+    if (!check.ok) toast(`已保存，但还不能启动：${check.problems[0]}`, true);
+    else toast('服务端已保存');
     await refresh(true);
-    renderServerCard();
   } catch (err) {
     toast(err.message, true);
   }
@@ -586,10 +614,21 @@ async function refresh(renderServerForm = false) {
     toast(err.message, true);
     return;
   }
+  if (firstLoad) {
+    firstLoad = false;
+    if (!state.data.server.serverAddr) setTab('config');
+  }
   const v = state.data.versions;
-  el('versionChip').textContent = `frpc ${state.data.settings.frpcVersion}`;
-  el('brandSub').textContent = `${(state.data.proxies || []).length} 条代理 · 内置 ${v.builtin}`;
+  const check = state.data.validation || { ok: true, problems: [] };
+  el('versionChip').textContent = `v${state.data.appVersion} · frpc ${state.data.settings.frpcVersion}`;
+  el('versionChip').title = `内置 frpc ${v.builtin} · 架构 ${v.arch}`;
+  el('brandSub').textContent = `${(state.data.proxies || []).length} 条代理 · ${state.data.server.serverAddr || '未配置服务端'}`;
   el('archHint').textContent = `镜像架构 ${v.arch}`;
+  el('btnStart').disabled = !check.ok || state.data.runtime.running;
+  el('btnStart').title = check.ok ? '' : check.problems[0] || '';
+  el('btnStop').disabled = !state.data.runtime.running;
+  el('btnReload').disabled = !check.ok;
+  renderNotice();
   renderOverview();
   if (renderServerForm) renderServerCard();
   renderProxyList();

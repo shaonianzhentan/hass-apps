@@ -1,5 +1,24 @@
 # 变更记录
 
+## 2026-12-04（0.3.0）
+
+- `apps/frpc` 版本 0.2.0 → 0.3.0：界面换浅色主题；启动前增加配置体检；版本号显示在面板顶部。
+  原因：需求方要求浅色主题、每次更新升版本号，并且「启动时先配置服务端，配置不正常不让启动」。
+  改动：
+  - `app/public/style.css`：整套配色改浅色（白卡片 + 浅灰底 + 紫色主色），表单聚焦态、禁用态、提示条、日志区、弹窗、toast 全部重配。
+  - 新增 `app/lib/validate.js`：服务端地址/端口/token、INI 原文完整性、代理必填字段（域名/本地端口/远端端口/重名）逐项校验。
+  - `app/lib/manager.js`：`start()` 先跑校验，不通过直接拒绝并写日志；`app/server.js` 的 `restart`/`reload` 同样拦截，`server` 保存时若校验不通过不下发（运行中的 frpc 保持原样）；开机自动启动也走校验。
+  - `app/server.js`：从 `package.json` 读应用版本，通过 `/api/state` 的 `appVersion` 暴露。
+  - 前端：顶部 chip 显示 `v0.3.0 · frpc 0.72.0`；未配置时首屏自动进「配置」页；校验不通过时「启动/重载」禁用，页顶红条列出问题；保存不完整配置给红色提示。
+  - `config.yaml`、`app/package.json`、根 `README.md` 版本号 → 0.3.0。
+  验证（本机 Windows，frpc/frps 0.72.0）：
+  - 空配置：`validation.ok=false`（3 条问题），`start` 返回 400 并带 `problems`，未拉起进程。
+  - 只填服务端：仍拦「至少需要一条启用的代理」。
+  - 补两条 TCP 代理后启动成功，`apiOk=true`、两条 `running`，隧道 18080 返回 200。
+  - 无头浏览器截图确认浅色概览/配置/日志三页正常，顶栏版本号正确；`docs/preview-frpc.png` 换成 0.3.0 浅色配置页。
+  改动文件：`apps/frpc/**`、`docs/preview-frpc.png`、`README.md`。
+  备份：0.2.0 代码在 git 提交 `bcf0a5d`。
+
 ## 2026-12-04
 
 - `apps/frpc` 版本 0.1.0 → 0.2.0：架构从「多连接（多 frps）」收敛为「单服务端 + 多代理」。
