@@ -108,6 +108,25 @@ const HOOK = String.raw`(() => {
     return i;
   }
 
+  function commonSuffix(a, b) {
+    const max = Math.min(a.length, b.length);
+    let i = 0;
+    while (i < max && a[a.length - 1 - i] === b[b.length - 1 - i]) i += 1;
+    return i;
+  }
+
+  // 新消息插在对话列表中间，前后都会和发送前一致：
+  // 砍掉共同前缀和共同后缀，中间那段才是新增内容，避免把输入框、底栏一起带出来。
+  function extractAdded(base, current) {
+    const prefix = commonPrefix(base, current);
+    const maxSuffix = Math.min(base.length - prefix, current.length - prefix);
+    let suffix = 0;
+    while (suffix < maxSuffix && base[base.length - 1 - suffix] === current[current.length - 1 - suffix]) {
+      suffix += 1;
+    }
+    return current.slice(prefix, current.length - suffix);
+  }
+
   const NOISE = ['停止生成', '复制', '重新生成', '分享', '点赞', '点踩', '展开', '收起', '深度思考', '编辑', '删除', '引用'];
   function cleanTail(raw) {
     let text = String(raw || '').trim();
@@ -129,6 +148,8 @@ const HOOK = String.raw`(() => {
   let pollTimer = null;
   let stableTimer = null;
   let startedAt = 0;
+  let stalledSent = false;
+  let sentConfirmed = false;
 
   function stopPoll() {
     if (pollTimer) clearInterval(pollTimer);
@@ -156,11 +177,18 @@ const HOOK = String.raw`(() => {
       return;
     }
     const current = bodyText();
-    const cut = commonPrefix(baseText, current);
-    let tail = current.slice(cut);
-    if (sentText && tail.indexOf(sentText) === 0) tail = tail.slice(sentText.length);
+    if (current !== baseText) sentConfirmed = true;
+    let tail = extractAdded(baseText, current).replace(/\u00a0/g, ' ').trim();
+    if (sentText && tail.indexOf(sentText) === 0) tail = tail.slice(sentText.length).trim();
     tail = cleanTail(tail);
-    if (!tail) return;
+    if (!tail) {
+      // 发出去 6 秒还没任何新增文字：告诉 Node 侧，好在失败时报准确的因
+      if (!stalledSent && !lastReply && Date.now() - startedAt > 6000) {
+        stalledSent = true;
+        emit({ type: 'stalled', bodyChanged: current !== baseText, chars: current.length });
+      }
+      return;
+    }
     if (tail !== lastReply) {
       lastReply = tail;
       emit({ type: 'delta', text: tail });
@@ -179,6 +207,8 @@ const HOOK = String.raw`(() => {
     active = true;
     lastReply = '';
     startedAt = Date.now();
+    stalledSent = false;
+    sentConfirmed = false;
     stopPoll();
     pollTimer = setInterval(poll, 250);
     emit({ type: 'sent', method });
@@ -199,8 +229,13 @@ const HOOK = String.raw`(() => {
     return {
       url: location.href,
       title: document.title,
-      input: input ? { tag: input.tagName, editable: input.getAttribute('contenteditable') } : null,
+      input: input ? {
+        tag: input.tagName,
+        editable: input.getAttribute('contenteditable'),
+        value: textOf(input).slice(0, 40),
+      } : null,
       buttons,
+      bodyLen: bodyText().length,
       bodyTail: bodyText().slice(-800),
     };
   };
@@ -323,6 +358,9 @@ export class AssistantHub {
       session.lastActive = Date.now();
       if (delta && session.onDelta) session.onDelta(delta);
     }
+    if (payload.type === 'stalled') {
+      session.stalled = payload;
+    }
     if (payload.type === 'done') {
       if (payload.text && payload.text !== session.reply) {
         const previous = session.reply || '';
@@ -368,6 +406,7 @@ export class AssistantHub {
     session.emitted = '';
     session.reply = '';
     session.onDelta = onDelta;
+    session.stalled = null;
 
     // 先挂好"等回复"的回调，再发送，避免回复太快把 done 事件漏掉
     if (session.done) throw new Error('上一轮还没结束，等它回答完再发');
@@ -395,7 +434,16 @@ export class AssistantHub {
 
     try {
       const reply = await replyPromise;
-      if (!reply) throw new Error('没采集到回复内容');
+      if (!reply) {
+        const stalled = session.stalled;
+        let hint = `（等了 ${timeout} 毫秒没有新增文字）`;
+        if (stalled) {
+          hint = stalled.bodyChanged
+            ? '（消息看起来发出去了，但没采集到回复，可能是页面结构变了）'
+            : '（发送后页面没有任何变化，消息大概率没发出去，或被风控拦住了）';
+        }
+        throw new Error(`没采集到回复内容${hint}`);
+      }
       return { reply, session: session.id, site: session.site.site };
     } finally {
       session.onDelta = null;
