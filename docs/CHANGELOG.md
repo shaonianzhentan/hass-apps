@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-05 09:40 browser-vault 0.3.0：取消鉴权，端口直开
+- 原因：用户明确要求「不需要鉴权，直接打开」，不想在 HA 侧栏之外还要处理口令。
+- 改动：`app/server.js` 删除 `tokenFromRequest` / `tokenOk` / `isLoopback` / `sendAuthError`，`/api/*` 与面板、静态资源全部不校验；`app/public/app.js` 去掉 `x-vault-token` 注入与 401 口令弹窗；token 字段保留仅作标识（媒体中心仍可带，服务端忽略）。
+- 风险说明：`8765` 监听 `0.0.0.0`，同一局域网内任何能访问该端口的设备都能读 cookie；仅限家用内网、未做端口映射时使用。
+- 验证：本机 8797 端口——`GET /` 200、`/api/state` 200、`/api/cookies` 200，均不带任何凭据；用 LAN IP 访问同样 200。
+- 备份：0.2.0 见提交 `f4eebf0`。
+
 ## 2026-12-05 08:10 browser-vault 0.2.0：面板不再要地址带 token
 - 原因：用户反馈打开面板必须在地址后加 `?token=...`，太麻烦。
 - 改动：`app/server.js` 去掉面板页/静态资源的 401 拦截，改为直接可打开；接口鉴权规则改为「ingress（HA 已鉴权）或本机回环 127.0.0.1 直接放行，其余来源才校验 token（`X-Vault-Token` / `Authorization: Bearer` / cookie 任一）」；`app/public/app.js` 增加 request 头自动带 `x-vault-token`（从 localStorage），遇到 401 弹一次口令输入并记住，不再要求改地址。

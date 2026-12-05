@@ -74,27 +74,7 @@ function readBody(req) {
   });
 }
 
-function sendAuthError(res) {
-  json(res, 401, { ok: false, error: 'token 无效，请带 X-Vault-Token 或 Authorization: Bearer' });
-}
-
-function tokenFromRequest(req) {
-  const header = req.headers['x-vault-token'] || '';
-  const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-  const cookie = String(req.headers.cookie || '').match(/(?:^|;\s*)vault_token=([^;]+)/);
-  return String(header || bearer || (cookie ? decodeURIComponent(cookie[1]) : '')).trim();
-}
-
-function tokenOk(req) {
-  const provided = tokenFromRequest(req);
-  return !!provided && provided === store.token();
-}
-
-// 本机（含 host_network 下的 127.0.0.1）视为可信来源：媒体中心和面板都在这台机器上
-function isLoopback(req) {
-  const addr = String((req.socket && req.socket.remoteAddress) || '');
-  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
-}
+// 不鉴权：token 仅保留为面板展示的标识，不再参与访问控制
 
 function hostBase(req) {
   const host = (req.headers['x-forwarded-host'] || req.headers.host || '').split(':')[0];
@@ -382,11 +362,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (url.startsWith('/api/')) {
-      // 健康检查免鉴权；ingress（HA 已鉴权）与本机回环视为可信；其余来源需要 token
-      const openPath = url === '/api/health';
-      if (!openPath && !viaIngress && !isLoopback(req)) {
-        if (!tokenOk(req)) return sendAuthError(res);
-      }
+      // 不鉴权：谁打开这个端口谁就能用（家用内网场景，按需）
       const segments = url.split('/').filter(Boolean).map(decodeURIComponent);
       await handleApi(req, res, segments);
       return;
