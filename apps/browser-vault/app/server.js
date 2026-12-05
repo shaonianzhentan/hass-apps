@@ -522,14 +522,53 @@ async function handleApi(req, res, segments) {
       const body = await readBody(req);
       const text = String(body.text || '').trim();
       if (!text) return json(res, 400, { ok: false, error: 'text 必填' });
-      try {
-        const result = await assistant.chat({
-          site: String(body.site || 'doubao'),
-          conversationId: String(body.conversation_id || body.conversationId || 'default'),
-          text,
-          prompt: String(body.prompt || ''),
-          timeout: Number(body.timeout || 45000),
+      const wantsStream = body.stream === true || String(req.headers.accept || '').includes('text/event-stream');
+      const chatArgs = {
+        site: String(body.site || 'doubao'),
+        conversationId: String(body.conversation_id || body.conversationId || 'default'),
+        text,
+        prompt: String(body.prompt || ''),
+        timeout: Number(body.timeout || 45000),
+      };
+
+      if (wantsStream) {
+        res.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache',
+          connection: 'keep-alive',
+          'x-accel-buffering': 'no',
         });
+        const send = (event, data) => {
+          try {
+            res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+          } catch {
+            /* 客户端断开就算了 */
+          }
+        };
+        // 浏览器首次出字可能十几秒，定期打点防止代理掐断
+        const heartbeat = setInterval(() => {
+          try {
+            res.write(': ping\n\n');
+          } catch {
+            /* ignore */
+          }
+        }, 15000);
+        if (heartbeat.unref) heartbeat.unref();
+        try {
+          const result = await assistant.chat({ ...chatArgs, onDelta: (delta) => send('delta', { text: delta }) });
+          send('done', { reply: result.reply, session: result.session });
+        } catch (err) {
+          log(`[assistant] 流式对话失败：${err.message}`);
+          send('error', { error: err.message });
+        } finally {
+          clearInterval(heartbeat);
+        }
+        res.end();
+        return;
+      }
+
+      try {
+        const result = await assistant.chat(chatArgs);
         return json(res, 200, { ok: true, ...result });
       } catch (err) {
         log(`[assistant] 对话失败：${err.message}`);

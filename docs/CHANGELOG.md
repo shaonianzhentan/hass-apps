@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-05 18:50 browser-vault 0.5.1：网页助手支持流式（SSE 增量下发）
+- 原因：语音小助手要做流式回答，后端不能等整段再返回。
+- 改动：`app/lib/assistant.js` 的 `chat()` 支持 `onDelta` 回调，把页面累计文本按前缀差量切成增量；`app/server.js` 的 `/api/assistant/chat` 在 `stream: true`（或 `Accept: text/event-stream`）时改为 SSE，事件为 `delta` / `done` / `error`，每 15 秒打一个 `: ping` 心跳防代理掐断；非流式请求行为不变。版本 0.5.0 → 0.5.1。
+- 验证：`node --check server.js` 通过；本机启动服务后非流式接口路径不变（Windows 无 Chromium，真实增量待容器验证）。
+- 备份：0.5.0 见提交 `b1d3f7d`。
+
 ## 2026-12-05 18:20 browser-vault 0.5.0：给语音小助手当网页对话后端（豆包 / 元宝）
 - 原因：官方 API 收费，网页版免费；语音小助手的「聊天引擎」需要一个能复用网页登录态、按对话开标签页的后端。
 - 改动：新增 `app/lib/assistant.js`——一个 `conversation_id` 对应一个标签页、新对话新开页、空闲 8 分钟回收；页面注入脚本负责填字、点发送、读屏幕新增文字，通过 `Runtime.addBinding` 回传；不碰站点请求与签名。`app/lib/cdp.js` 补 CDP 事件监听与多标签页（`createTarget/closeTarget/connectTarget/evaluateIn`）。`app/server.js` 新增 `/api/assistant/session`（POST 开页 / DELETE 关页）、`/api/assistant/chat`、`/api/assistant/probe`、`/api/assistant/sessions`，并在停止时清理标签页。`app/lib/cookies.js` 补豆包（`sessionid` 系）与元宝（`hy_user` 系）登录标记，`/api/check` 据此给出登录结论。`config.yaml` 新增 `assistant_idle_minutes`（默认 8）。版本 0.4.6 → 0.5.0。

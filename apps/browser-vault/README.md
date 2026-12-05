@@ -51,7 +51,7 @@ HA 左侧菜单进「浏览器凭据库」：
 | POST | `/api/push` | 手动补推一次 `{domain}` |
 | POST | `/api/assistant/session` | 开一个对话标签页 `{site, conversation_id}` |
 | DELETE | `/api/assistant/session/{id}` | 关掉这个对话标签页 |
-| POST | `/api/assistant/chat` | 发一句，等整段回复 `{site, conversation_id, text, prompt, timeout}` |
+| POST | `/api/assistant/chat` | 发一句，默认整段回复；带 `stream: true` 时改 SSE（`delta` / `done` / `error`） |
 | GET | `/api/assistant/sessions` | 当前在用的助手标签页 |
 | GET | `/api/assistant/probe?site=` | 页面体检：输入框、按钮、正文尾巴，排查站点改版用 |
 

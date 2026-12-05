@@ -314,11 +314,23 @@ export class AssistantHub {
 
   handleEvent(session, payload) {
     if (payload.type === 'delta' && payload.text) {
-      session.reply = payload.text;
+      const previous = session.emitted || '';
+      const next = payload.text;
+      let delta = next;
+      if (next.startsWith(previous)) delta = next.slice(previous.length);
+      session.emitted = next;
+      session.reply = next;
       session.lastActive = Date.now();
+      if (delta && session.onDelta) session.onDelta(delta);
     }
     if (payload.type === 'done') {
-      if (payload.text) session.reply = payload.text;
+      if (payload.text && payload.text !== session.reply) {
+        const previous = session.reply || '';
+        const next = payload.text;
+        const delta = next.startsWith(previous) ? next.slice(previous.length) : next;
+        session.reply = next;
+        if (delta && session.onDelta) session.onDelta(delta);
+      }
       const done = session.done;
       session.done = null;
       if (done) done(session.reply || '');
@@ -346,13 +358,16 @@ export class AssistantHub {
     throw new Error(`${session.site.name} 页面没准备好（没找到输入框），可能是没登录或页面改版`);
   }
 
-  async chat({ site, conversationId, text, prompt, timeout = 45000 }) {
+  async chat({ site, conversationId, text, prompt, timeout = 45000, onDelta = null }) {
     const session = await this.open({ site, conversationId });
     session.lastActive = Date.now();
     this.manager.touch();
 
     const message = session.turn === 0 && prompt ? `${prompt}\n\n用户说：${text}` : text;
     session.turn += 1;
+    session.emitted = '';
+    session.reply = '';
+    session.onDelta = onDelta;
 
     // 先挂好"等回复"的回调，再发送，避免回复太快把 done 事件漏掉
     if (session.done) throw new Error('上一轮还没结束，等它回答完再发');
@@ -374,12 +389,17 @@ export class AssistantHub {
     );
     if (!sent || sent.ok !== true) {
       if (session.done) session.done('');
+      session.onDelta = null;
       throw new Error((sent && sent.error) || '发送失败');
     }
 
-    const reply = await replyPromise;
-    if (!reply) throw new Error('没采集到回复内容');
-    return { reply, session: session.id, site: session.site.site };
+    try {
+      const reply = await replyPromise;
+      if (!reply) throw new Error('没采集到回复内容');
+      return { reply, session: session.id, site: session.site.site };
+    } finally {
+      session.onDelta = null;
+    }
   }
 
   async probe(siteName) {
