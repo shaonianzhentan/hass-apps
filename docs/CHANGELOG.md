@@ -1,5 +1,24 @@
 # 变更记录
 
+## 2026-12-05 21:20 browser-vault 0.6.0：元宝改走 cookie 直连（不再开标签页）
+- 原因：0.5.6 的内存回收已经没问题，但链路慢——开页 + 填字 + 点发送 + 等首字要 5~6 秒；而元宝网页接口本身是普通 HTTP，首字只要 1 秒出头。用户要求「不要再走网页」。
+- 结论（实测，不是推测）：元宝不需要签名参数，只要 `cookie` + 一个 `X-Uskey` 头就能直接 `POST /api/chat/{会话id}`。
+  - `X-Uskey` 由腾讯 Qimei SDK 用 `h38`（设备指纹，cookie `_qimei_h38`）+ 时间戳算出来；**不是逐请求签名**，一次抓到的值可以跨会话、跨提问复用（实测十分钟后仍有效）。
+  - 没有 `X-Uskey` 时服务端不报错，只回一句「抱歉，我无法回答这个问题，让我们换个话题再聊聊吧」的软拒——必须当凭据失效处理，不能当模型拒答。
+  - 新建会话 `POST /api/user/agent/conversation/create`（空体）纯 cookie 即可，93ms 返回 id。
+- 改动：
+  - 新增 `app/lib/yuanbao.js`（`YuanbaoDirect`）：cookie 走 `Storage.getCookies` 读；会话表 `one HA conversation_id → one 元宝 conversation`；`chat()` 直连 `/api/chat/{id}` 并逐条解析 `data: {"type":"text","msg":"..."}` 增量推 `onDelta`；去掉 `[citation:n]`、重复的「正在搜索资料」、「（全文N字）」。
+  - `refresh()`：只在需要凭据时开一次首页，靠 CDP 的 `Network.requestWillBeSent` 捡页面自己发出的 `X-Uskey`，捡完立刻关标签页（不聊天、不消耗提问）。
+  - 软拒自动恢复：第一次命中软拒 → 判定凭据过期 → 重新抓 `X-Uskey` → 重放一次；仍软拒则抛明确错误，绝不把拒答当答案返回。
+  - `server.js`：按站点分流（`yuanbao` 走直连、`doubao` 仍是标签页方案），新增 `POST /api/assistant/refresh`。
+  - 版本 0.5.6 → 0.6.0。
+- 验证（笔记本 Chrome 158 + 用户真实扫码登录态）：
+  - 首次运行自动取凭据：`probe` 显示 `logged_in=true / 13 条 cookie / uskey 空` → `refresh()` 从页面捡到 681 字符 Uskey → 落盘。
+  - 单轮：问「用一句话介绍苏州」，新建会话 `0Sd8gozEJ8a`，**首片 1281ms、10 个片段、总 1.7s**，正文「苏州，一座东方水城，千年姑苏风雅。」
+  - 多轮：同一会话再问「刚才问的是哪座城市」，1.44s 回「苏州」，上下文正确。
+  - 对照：豆包直连首字 3.4s、页面方案 5~6s；元宝直连 1.1~1.3s。
+- 备份：0.5.6 见提交 `c6d490a`。
+
 ## 2026-12-06 00:35 browser-vault 0.5.6：采集改成拦 SSE（不再抓 DOM）
 - 原因：0.5.5 虽然跑通了，但正文是从 `[class*="md-box-root"]` 读出来的，豆包一改版就失效。改为在页面里只给对话那一条响应套 `fetch`/`XHR` 的克隆，直接解析 `/chat/completion` 的 `text/event-stream`：`{"text":"..."}` 是逐字增量，`patch_value.content_block[].content.text_block.text` 是块内增量，`end_type>=2` 表示这轮说完。DOM 读取保留为兜底（拦不到流时用）。
 - 改动：

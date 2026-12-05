@@ -9,6 +9,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import * as store from './lib/store.js';
 import { BrowserManager } from './lib/browser.js';
 import { AssistantHub } from './lib/assistant.js';
+import { YuanbaoDirect } from './lib/yuanbao.js';
 import { normalizeDomain, describeDomain, defaultLoginUrl, looksLikeUrl } from './lib/cookies.js';
 import { pushPayload } from './lib/push.js';
 import { screenshot, currentUrl } from './lib/cdp.js';
@@ -61,9 +62,27 @@ const manager = new BrowserManager({
   log,
 });
 
-// 网页助手（豆包/元宝）：一个对话一个标签页，空闲单独回收，跟画面空闲互不影响
+// 网页助手：元宝走「cookie + X-Uskey 直连」（不开标签页），豆包仍是一个对话一个标签页
 const assistantIdle = Number(OPTS.assistant_idle_minutes || process.env.ASSISTANT_IDLE_MINUTES || 8) || 8;
-const assistant = new AssistantHub({ manager, idleMinutes: assistantIdle, log });
+const tabHub = new AssistantHub({ manager, idleMinutes: assistantIdle, log });
+const yuanbaoDirect = new YuanbaoDirect({
+  manager,
+  idleMinutes: assistantIdle,
+  log,
+  dataDir: process.env.DATA_DIR || '/data',
+});
+const isYuanbao = (site) => String(site || 'doubao').toLowerCase() === 'yuanbao';
+const assistant = {
+  list: () => [...tabHub.list(), ...yuanbaoDirect.list()],
+  open: (args) => (isYuanbao(args.site) ? yuanbaoDirect.open(args) : tabHub.open(args)),
+  chat: (args) => (isYuanbao(args.site) ? yuanbaoDirect.chat(args) : tabHub.chat(args)),
+  probe: (site) => (isYuanbao(site) ? yuanbaoDirect.probe() : tabHub.probe(site)),
+  close: async (id) => (await tabHub.close(id)) || (await yuanbaoDirect.close(id)),
+  shutdown: async () => {
+    await tabHub.shutdown().catch(() => {});
+    await yuanbaoDirect.shutdown().catch(() => {});
+  },
+};
 
 /* -------------------------------- 登录鉴权 ------------------------------- */
 
@@ -583,6 +602,19 @@ async function handleApi(req, res, segments) {
         return json(res, 200, { ok: true, ...result });
       } catch (err) {
         log(`[assistant] 对话失败：${err.message}`);
+        return json(res, 502, { ok: false, error: err.message });
+      }
+    }
+    if (id === 'refresh' && method === 'POST') {
+      const body = await readBody(req).catch(() => ({}));
+      if (!isYuanbao(body.site)) {
+        return json(res, 400, { ok: false, error: '只有元宝需要刷新凭据' });
+      }
+      try {
+        const cred = await yuanbaoDirect.refresh();
+        return json(res, 200, { ok: true, uskey_chars: cred.uskey.length });
+      } catch (err) {
+        log(`[assistant] 刷新元宝凭据失败：${err.message}`);
         return json(res, 502, { ok: false, error: err.message });
       }
     }
