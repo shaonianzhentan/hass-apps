@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-05 14:05 browser-vault 0.4.3：画面页自带，修「新窗口 404」和黑屏
+- 现象：局域网 IP 进面板后画面一直黑；点「新窗口打开画面」变成 404 Not Found。
+- 原因：画面页与 noVNC 静态资源全靠 8766 上的 websockify `--web` 转发，`/vnc`、`/vnc/` 这类不带文件名的路径它直接回 404；同时 websockify/x11vnc 没起来时，`proxyVnc` 只回一个 503 文本，页面上看着就是黑的。另发现子进程 spawn 失败（比如没有 Xvfb）会抛未捕获的 `error`，把整个 Node 进程带崩，HA 里表现就是加载项反复重启。
+- 改动：`app/server.js` 的 `/vnc/*` GET 请求先从容器内 `NOVNC_DIR` 直接读文件返回（带目录越权校验），读不到才回落上游；打开画面页时顺手异步拉起浏览器；`app/lib/browser.js` 给 `spawnProcess` 补 `error` 监听，进程起不来只记日志。
+- 验证：本机 8808 端口 + 假 noVNC 目录——`/vnc/vnc.html` 200、`/vnc/app/ui.js` 200、不存在的 `/vnc/nope.js` 503 且服务不再崩溃（日志出现 `spawn Xvfb ENOENT` 但 alive=True）。
+- 备份：0.4.2 见提交 `4fb3fcd`。
+
 ## 2026-12-05 13:20 browser-vault 0.4.2：启动直接开网易云，画面不再等手动启动
 - 现象：启动浏览器后画面里是 HA 的页面；局域网打开画面是黑屏。
 - 原因：浏览器用的是持久 profile（`/data/profile`），停止时是直接 kill，Chromium 把这次退出记成「异常退出」，下次启动顺手恢复上次标签，就把之前浏览过的 HA 页面翻出来了；启动参数又固定是 `about:blank`，等于没指定要开什么。黑屏是画面页在浏览器没跑起来时只回一个 503 提示，页面本身看着就是黑的。
