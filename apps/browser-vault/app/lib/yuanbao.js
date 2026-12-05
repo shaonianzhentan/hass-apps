@@ -26,6 +26,11 @@ const UA =
 const SOFT_REFUSAL = '抱歉，我无法回答这个问题，让我们换个话题再聊聊吧';
 const REFUSAL_PREFIX = '抱歉，我无法回答这个问题';
 
+/** 软拒有两种来源：凭据失效会让「所有提问」都软拒；话题被内容策略拦下只有「这一条」软拒。
+ *  所以不能一见到软拒就当凭据过期，得先用一句无害的话探一下（0.6.1）。 */
+const PROBE_TEXT = '你好';
+const CRED_VERIFY_TTL = 5 * 60 * 1000;
+
 /** 请求体模板：字段取自真实抓包，去掉与具体提问无关的会话残留 */
 function bodyTemplate() {
   return {
@@ -223,19 +228,57 @@ export class YuanbaoDirect {
       if (!session.conversation) session.conversation = await this.createConversation();
       const reply = await this.streamOnce({ session, uskey, question, timeout, onDelta });
       const soft = reply.startsWith(REFUSAL_PREFIX);
-      if (soft && attempt === 0) {
-        this.log('[yuanbao] 命中软拒，判定凭据过期，重新抓 X-Uskey 再试一次');
-        this.cred = { uskey: '', at: 0 };
-        await this.refresh();
-        continue;
+      if (soft) {
+        // 先分清是「登录态废了」还是「这条话题被内容策略拦了」，别一软拒就去重抓
+        const credOk = await this.verifyCred(uskey);
+        if (credOk) {
+          this.log('[yuanbao] 软拒但探针正常 → 判定为内容拦截，原样返回，不重抓凭据');
+          session.turn += 1;
+          session.reply = reply;
+          session.lastActive = Date.now();
+          return { reply, refusal: 'content', session: session.id, conversation: session.conversation };
+        }
+        if (attempt === 0) {
+          this.log('[yuanbao] 软拒且探针也软拒 → 判定凭据失效，重新抓 X-Uskey 再试一次');
+          this.cred = { uskey: '', at: 0 };
+          await this.refresh();
+          continue;
+        }
+        throw new Error('元宝登录态已失效（仅问候也被软拒），请重新扫码登录元宝后再试');
       }
-      if (soft) throw new Error('元宝拒绝了这次请求（凭据失效或风控），请重新登录元宝后再试');
       session.turn += 1;
       session.reply = reply;
       session.lastActive = Date.now();
       return { reply, session: session.id, conversation: session.conversation };
     }
     throw new Error('元宝对话失败');
+  }
+
+  /** 探针：用同一凭据问一句无关紧要的话，判断软拒是「凭据失效」还是「话题拦截」。
+   *  为了不污染用户会话，探针单开一个会话；确认凭据可用后 5 分钟内不再重复探。 */
+  async verifyCred(uskey) {
+    if (this.cred && this.cred.verifiedAt && Date.now() - this.cred.verifiedAt < CRED_VERIFY_TTL) {
+      return true;
+    }
+    try {
+      const conversation = await this.createConversation();
+      const reply = await this.streamOnce({
+        session: { conversation },
+        uskey,
+        question: PROBE_TEXT,
+        timeout: 20000,
+        onDelta: null,
+      });
+      if (reply && !reply.startsWith(REFUSAL_PREFIX)) {
+        if (this.cred) this.cred.verifiedAt = Date.now();
+        this.log(`[yuanbao] 探针正常（${reply.slice(0, 20)}）→ 凭据可用`);
+        return true;
+      }
+      return false;
+    } catch (err) {
+      this.log(`[yuanbao] 探针请求失败：${err.message}`);
+      return false;
+    }
   }
 
   async streamOnce({ session, uskey, question, timeout, onDelta }) {
