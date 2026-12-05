@@ -59,6 +59,10 @@ export class BrowserManager {
     };
     forward(proc.stdout, '');
     forward(proc.stderr, ':err');
+    proc.on('error', (err) => {
+      this.log(`[${name}] 启动失败：${err.message}`);
+      if (this.procs[name] === proc) delete this.procs[name];
+    });
     proc.on('exit', (code, signal) => {
       this.log(`[${name}] 退出 code=${code} signal=${signal || ''}`);
       if (this.procs[name] === proc) delete this.procs[name];

@@ -16,6 +16,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const PORT = Number(process.env.PORT || 8765);
 const VNC_PORT = Number(process.env.VNC_PORT || 8766);
+const NOVNC_DIR = process.env.NOVNC_DIR || '/usr/share/novnc';
 
 function appVersion() {
   try {
@@ -537,20 +538,41 @@ function serveStatic(req, res, pathname) {
 /* ------------------------------ 画面反代 -------------------------------- */
 
 async function proxyVnc(req, res, url) {
-  // 打开画面就自动把浏览器拉起来，少一步操作
-  if (!manager.status().running) {
+  // noVNC 页面与静态资源直接从容器里的 noVNC 目录读，先给页面，再谈启动
+  // （不依赖 websockify 的 --web，它对 `/`、`/vnc` 会直接回 404）
+  const isPage = url === '/vnc' || url === '/vnc/' || url.endsWith('/vnc.html');
+  if (req.method === 'GET' && !url.endsWith('/websocket')) {
+    let rel = url.replace(/^\/vnc/, '') || '/vnc.html';
+    if (rel === '/' || rel === '') rel = '/vnc.html';
+    const file = path.join(NOVNC_DIR, rel);
+    if (!file.startsWith(NOVNC_DIR)) {
+      res.writeHead(403);
+      return res.end();
+    }
     try {
-      await manager.start(store.sites().items[0]?.loginUrl || '');
+      if (fs.existsSync(file) && fs.statSync(file).isFile()) {
+        // 打开画面页就顺手把浏览器拉起来，别让用户再多点一次
+        if (isPage && !manager.status().running) {
+          manager.start(store.sites().items[0]?.loginUrl || '').catch((err) => log(`[vnc] 自动启动浏览器失败：${err.message}`));
+        }
+        return serveFile(res, file);
+      }
+      log(`[vnc] 本机没有 ${rel}，回落到上游`);
     } catch (err) {
-      log(`[vnc] 自动启动浏览器失败：${err.message}`);
+      log(`[vnc] 读 ${rel} 失败：${err.message}`);
     }
   }
+
   if (!manager.status().running) {
     res.writeHead(503, { 'content-type': 'text/html; charset=utf-8' });
     res.end('<meta charset="utf-8"><body style="font:14px/1.7 system-ui;padding:24px">浏览器没起来，去面板「日志」看最后几行。</body>');
     return;
   }
-  const upstreamPath = url.replace(/^\/vnc/, '') || '/';
+
+  // /vnc、/vnc/ 这类没带文件名的请求，一律当 noVNC 首页；否则 websockify 只会回 404
+  let upstreamPath = url.replace(/^\/vnc/, '') || '/vnc.html';
+  if (upstreamPath === '/' || upstreamPath === '') upstreamPath = '/vnc.html';
+  if (!upstreamPath.startsWith('/')) upstreamPath = `/${upstreamPath}`;
   const headers = { ...req.headers, host: `127.0.0.1:${VNC_PORT}` };
   delete headers.cookie;
   const upstream = http.request(
