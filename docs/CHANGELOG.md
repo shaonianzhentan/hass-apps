@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-05 14:40 browser-vault 0.4.4：画面地址按前端路径拼，修 ingress 下的 404
+- 现象：从 HA 面板（域名/8123）进加载项，画面 iframe 请求的是 `https://<域名>:8123/vnc/vnc.html`，HA 回 404，根本没有走到加载项，也就没有 WebSocket。
+- 原因：画面地址是后端拼的，靠 `req.url` 里有没有 `/api/hassio_ingress/<token>` 判断前缀；但 Supervisor 转发给加载项时会把这段前缀剥掉，后端永远判不出前缀，于是返回了一个从根路径开始的 `/vnc/vnc.html`，浏览器按 HA 域名根目录去解析，必然 404。局域网直开 8765 时路径就是根，所以那种访问一直正常。
+- 改动：`app/public/app.js` 新增 `pageBase()` / `vncUrl()`，用 `location.pathname` 去掉末尾斜杠后拼 `…/vnc/vnc.html?autoconnect=1&resize=scale&path=<相对 ws 路径>`；iframe 与新窗口都改用它；接口页「画面地址」也显示实际地址。后端 `state.novnc.direct` 保留但不再被前端使用。
+- 验证：`node --check` 通过；拼接函数直接跑——根路径得 `/vnc/vnc.html?path=vnc%2Fwebsocket`，ingress 得 `/api/hassio_ingress/ABC123/vnc/vnc.html?path=api%2Fhassio_ingress%2FABC123%2Fvnc%2Fwebsocket`，两种形态都落在正确位置。
+- 备份：0.4.3 见提交 `397c336`。
+
 ## 2026-12-05 14:05 browser-vault 0.4.3：画面页自带，修「新窗口 404」和黑屏
 - 现象：局域网 IP 进面板后画面一直黑；点「新窗口打开画面」变成 404 Not Found。
 - 原因：画面页与 noVNC 静态资源全靠 8766 上的 websockify `--web` 转发，`/vnc`、`/vnc/` 这类不带文件名的路径它直接回 404；同时 websockify/x11vnc 没起来时，`proxyVnc` 只回一个 503 文本，页面上看着就是黑的。另发现子进程 spawn 失败（比如没有 Xvfb）会抛未捕获的 `error`，把整个 Node 进程带崩，HA 里表现就是加载项反复重启。
