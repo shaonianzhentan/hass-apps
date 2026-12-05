@@ -49,30 +49,12 @@ HA 左侧菜单进「浏览器凭据库」：
 | GET/POST | `/api/snapshot` | 读快照 / 立即导出 |
 | GET/POST/DELETE | `/api/hooks` | 集成登记的 webhook 目标 |
 | POST | `/api/push` | 手动补推一次 `{domain}` |
-| POST | `/api/assistant/session` | 开一个对话标签页 `{site, conversation_id}` |
-| DELETE | `/api/assistant/session/{id}` | 关掉这个对话标签页 |
-| POST | `/api/assistant/chat` | 发一句，默认整段回复；带 `stream: true` 时改 SSE（`delta` / `done` / `error`） |
-| GET | `/api/assistant/sessions` | 当前在用的助手标签页 |
-| GET | `/api/assistant/probe?site=` | 页面体检：输入框、按钮、正文尾巴，排查站点改版用 |
 
 示例：
 
 ```bash
 curl "http://127.0.0.1:8765/api/cookie-header?domain=music.163.com"
 ```
-
-## 网页助手（给语音小助手用）
-
-豆包 / 元宝的网页版免费，官方 API 收费，所以把「网页登录态 + 页面自动化」放在这个加载项里，集成只调 HTTP：
-
-- 一个 `conversation_id` 对应一个标签页：新对话新开页，不保留历史
-- 空闲 `assistant_idle_minutes`（默认 8 分钟）没消息就关页，跟画面空闲的 `idle_timeout` 互不影响
-- 页面里注入的脚本只做三件事：填字、点发送、读屏幕上新增的文字；不改站点的请求头、不碰签名
-- 失败会把原因回给集成，由集成决定是否回退到内置兜底
-
-判断「能不能用」：`GET /api/check?domain=doubao.com` 返回 `logged_in: true` 才算已登录；豆包看 `sessionid` 系 cookie，元宝看 `hy_user` 系。
-
-页面改版导致发不出去或读不到时，先用 `GET /api/assistant/probe?site=doubao` 看 `input` 与 `buttons` 的实际形态，再调 `app/lib/assistant.js` 里的注入脚本。
 
 ## 数据
 
@@ -89,6 +71,5 @@ curl "http://127.0.0.1:8765/api/cookie-header?domain=music.163.com"
 ## 已知边界
 
 - 只支持一份 profile，同一时间只能有一个浏览器实例
-- 登录态判定依赖内置配方（网易云 `MUSIC_U`、喜马拉雅 `token`、B 站 `SESSDATA`、企业微信 `wwrtx.sid`、豆包 `sessionid` 系、元宝 `hy_user` 系）；其他站点只能给出「有 cookie / 无 cookie」，想更准就在 `app/lib/cookies.js` 里加一条
-- 网页助手靠页面结构工作，站点改版可能失效；它是「读屏幕」而不是调接口，回复完整度取决于页面渲染
+- 登录态判定依赖内置配方（网易云 `MUSIC_U`、喜马拉雅 `token`、B 站 `SESSDATA`、企业微信 `wwrtx.sid`）；其他站点只能给出「有 cookie / 无 cookie」，想更准就在 `app/lib/cookies.js` 里加一条
 - noVNC 只监听宿主机，且只在浏览器运行时存在；VNC 本身无密码，别把这个端口映射到公网

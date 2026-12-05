@@ -1,5 +1,19 @@
 # 变更记录
 
+## 2026-12-05 21:45 browser-vault 0.7.0：删掉网页助手（豆包 / 元宝），回到纯 cookie 库
+- 原因：元宝账号直连测试中被风控封停（`401 code 23000`、页面变「未登录」），豆包网页接口同样依赖真实设备参数与登录态、风险不划算。用户决定不再用网页登录态当对话引擎，「元宝跟豆包都删掉」。加载项回到本职：只负责登录与按域名提供 cookie。
+- 改动：
+  - 删除 `lib/assistant.js`（豆包标签页引擎）、`lib/yuanbao.js`（元宝直连，0.6.0 加入）、`lib/credential.js`（0.7.0 中间形态的凭据包接口）。
+  - `server.js`：去掉 `CredentialStore` 与整段 `/api/credential/*` 路由；`/api/state` 去掉 `credentials` 字段。保留原有 `/api/cookies`、`/api/cookie-header`、`/api/check`、`/api/snapshot` 等纯 cookie 接口。
+  - `lib/cookies.js`：删豆包、元宝两条登录配方（`sessionid` 系 / `hy_user` 系），只留通用站点配方。
+  - `lib/cdp.js`：`typeIntoInput` 注释去掉豆包字样，泛化为自绘 contenteditable。
+  - `config.yaml` / `app/package.json` → 0.7.0；config 描述改回「按需启动、扫码登录，对外按域名提供 cookie」，删掉废弃的 `assistant_idle_minutes` 选项。
+  - `README.md`：删「网页助手」与「凭据接口」两节、接口表里的 5 条 `/api/assistant/*`，登录配方列表去掉豆包。
+- 验证（笔记本 Chrome 158）：
+  - `node --check` server.js / cookies.js / cdp.js 全通过。
+  - 全仓库 grep `assistant|助手|doubao|豆包|yuanbao|元宝|uskey` 只剩 `homeassistant_api` 字段与 CHANGELOG 历史条目。
+- 备份：0.6.1 见提交 `766395f`。
+
 ## 2026-12-05 20:52 browser-vault 0.6.1：软拒不再一律当「凭据失效」，改用探针区分
 - 原因：0.6.0 里见到「抱歉，我无法回答这个问题，让我们换个话题再聊聊吧」就直接判 X-Uskey 过期、重抓再重放。但这句话不光登录态失效会出，**话题被内容策略拦下时也是同一句**（用户举的例子：VPN 之类的敏感提问）。后果有两个——敏感话题会白开一次元宝首页、多等几秒；而且真正被内容拒绝的提问会被反复重发一遍。
 - 改动：`chat()` 命中软拒后不再立刻重抓，先调 `verifyCred()` 探一次（`PROBE_TEXT='你好'`，单开一个探针会话，不污染用户会话）。

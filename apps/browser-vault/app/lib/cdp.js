@@ -211,8 +211,8 @@ export async function connectTarget(targetId) {
 
 /**
  * 把文字“敲”进页面输入框：
- * 页面里 execCommand 填的字，编辑器（豆包用的是自绘 contenteditable）可能不认，发送会被吞；
- * 走 CDP 的 Input.insertText 才是真实输入事件，实测豆包点发送后能把字正常带走。
+ * 页面里 execCommand 填的字，自绘的 contenteditable 编辑器可能不认，发送会被吞；
+ * 走 CDP 的 Input.insertText 才是真实输入事件。
  */
 export async function typeIntoInput(targetId, text, timeout = 8000) {
   const findInput = `([...document.querySelectorAll('div[contenteditable="true"], textarea')]

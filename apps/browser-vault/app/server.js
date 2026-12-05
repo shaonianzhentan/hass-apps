@@ -8,8 +8,6 @@ import { WebSocketServer, WebSocket } from 'ws';
 
 import * as store from './lib/store.js';
 import { BrowserManager } from './lib/browser.js';
-import { AssistantHub } from './lib/assistant.js';
-import { YuanbaoDirect } from './lib/yuanbao.js';
 import { normalizeDomain, describeDomain, defaultLoginUrl, looksLikeUrl } from './lib/cookies.js';
 import { pushPayload } from './lib/push.js';
 import { screenshot, currentUrl } from './lib/cdp.js';
@@ -61,28 +59,6 @@ const manager = new BrowserManager({
   height: Number(OPTS.display_height || process.env.SCREEN_HEIGHT || 800),
   log,
 });
-
-// 网页助手：元宝走「cookie + X-Uskey 直连」（不开标签页），豆包仍是一个对话一个标签页
-const assistantIdle = Number(OPTS.assistant_idle_minutes || process.env.ASSISTANT_IDLE_MINUTES || 8) || 8;
-const tabHub = new AssistantHub({ manager, idleMinutes: assistantIdle, log });
-const yuanbaoDirect = new YuanbaoDirect({
-  manager,
-  idleMinutes: assistantIdle,
-  log,
-  dataDir: process.env.DATA_DIR || '/data',
-});
-const isYuanbao = (site) => String(site || 'doubao').toLowerCase() === 'yuanbao';
-const assistant = {
-  list: () => [...tabHub.list(), ...yuanbaoDirect.list()],
-  open: (args) => (isYuanbao(args.site) ? yuanbaoDirect.open(args) : tabHub.open(args)),
-  chat: (args) => (isYuanbao(args.site) ? yuanbaoDirect.chat(args) : tabHub.chat(args)),
-  probe: (site) => (isYuanbao(site) ? yuanbaoDirect.probe() : tabHub.probe(site)),
-  close: async (id) => (await tabHub.close(id)) || (await yuanbaoDirect.close(id)),
-  shutdown: async () => {
-    await tabHub.shutdown().catch(() => {});
-    await yuanbaoDirect.shutdown().catch(() => {});
-  },
-};
 
 /* -------------------------------- 登录鉴权 ------------------------------- */
 
@@ -262,7 +238,6 @@ function state(req) {
     snapshot: { rev: snapshot.rev || 0, updatedAt: snapshot.updatedAt || 0, domains: Object.keys(snapshot.domains || {}) },
     hooks: store.hooks().ids,
     idleMinutes,
-    assistant: { idleMinutes: assistantIdle, sessions: assistant.list() },
     host: os.hostname(),
   };
 }
@@ -527,107 +502,6 @@ async function handleApi(req, res, segments) {
     }
   }
 
-  if (resource === 'assistant') {
-    if (id === 'sessions' && method === 'GET') {
-      return json(res, 200, { ok: true, idleMinutes: assistantIdle, sessions: assistant.list() });
-    }
-    if (id === 'session' && method === 'POST') {
-      const body = await readBody(req);
-      try {
-        const session = await assistant.open({
-          site: String(body.site || 'doubao'),
-          conversationId: String(body.conversation_id || body.conversationId || 'default'),
-        });
-        return json(res, 200, { ok: true, session: session.id, target_id: session.targetId, site: session.site.site });
-      } catch (err) {
-        log(`[assistant] 开会话失败：${err.message}`);
-        return json(res, 502, { ok: false, error: err.message });
-      }
-    }
-    if (id === 'session' && method === 'DELETE' && segments[3]) {
-      const closed = await assistant.close(decodeURIComponent(segments[3]));
-      return json(res, closed ? 200 : 404, { ok: closed });
-    }
-    if (id === 'chat' && method === 'POST') {
-      const body = await readBody(req);
-      const text = String(body.text || '').trim();
-      if (!text) return json(res, 400, { ok: false, error: 'text 必填' });
-      const wantsStream = body.stream === true || String(req.headers.accept || '').includes('text/event-stream');
-      const chatArgs = {
-        site: String(body.site || 'doubao'),
-        conversationId: String(body.conversation_id || body.conversationId || 'default'),
-        text,
-        prompt: String(body.prompt || ''),
-        timeout: Number(body.timeout || 45000),
-      };
-
-      if (wantsStream) {
-        res.writeHead(200, {
-          'content-type': 'text/event-stream; charset=utf-8',
-          'cache-control': 'no-cache',
-          connection: 'keep-alive',
-          'x-accel-buffering': 'no',
-        });
-        const send = (event, data) => {
-          try {
-            res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-          } catch {
-            /* 客户端断开就算了 */
-          }
-        };
-        // 浏览器首次出字可能十几秒，定期打点防止代理掐断
-        const heartbeat = setInterval(() => {
-          try {
-            res.write(': ping\n\n');
-          } catch {
-            /* ignore */
-          }
-        }, 15000);
-        if (heartbeat.unref) heartbeat.unref();
-        try {
-          const result = await assistant.chat({ ...chatArgs, onDelta: (delta) => send('delta', { text: delta }) });
-          send('done', { reply: result.reply, session: result.session });
-        } catch (err) {
-          log(`[assistant] 流式对话失败：${err.message}`);
-          send('error', { error: err.message });
-        } finally {
-          clearInterval(heartbeat);
-        }
-        res.end();
-        return;
-      }
-
-      try {
-        const result = await assistant.chat(chatArgs);
-        return json(res, 200, { ok: true, ...result });
-      } catch (err) {
-        log(`[assistant] 对话失败：${err.message}`);
-        return json(res, 502, { ok: false, error: err.message });
-      }
-    }
-    if (id === 'refresh' && method === 'POST') {
-      const body = await readBody(req).catch(() => ({}));
-      if (!isYuanbao(body.site)) {
-        return json(res, 400, { ok: false, error: '只有元宝需要刷新凭据' });
-      }
-      try {
-        const cred = await yuanbaoDirect.refresh();
-        return json(res, 200, { ok: true, uskey_chars: cred.uskey.length });
-      } catch (err) {
-        log(`[assistant] 刷新元宝凭据失败：${err.message}`);
-        return json(res, 502, { ok: false, error: err.message });
-      }
-    }
-    if (id === 'probe' && method === 'GET') {
-      try {
-        const detail = await assistant.probe(String(query.get('site') || 'doubao'));
-        return json(res, 200, { ok: true, detail });
-      } catch (err) {
-        return json(res, 502, { ok: false, error: err.message });
-      }
-    }
-  }
-
   return json(res, 404, { ok: false, error: '接口不存在' });
 }
 
@@ -824,7 +698,6 @@ server.on('upgrade', (req, socket, head) => {
 
 async function shutdown(signal) {
   log(`[app] 收到 ${signal}，保存登录态并退出`);
-  await assistant.shutdown().catch(() => {});
   await manager.stop(signal).catch(() => {});
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 6000);
