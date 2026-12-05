@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-05 11:10 browser-vault 0.4.0：面板加账号密码登录，画面收进反代
+- 原因：取消鉴权后端口完全敞开，需要「进入要输账号密码」，并要求账号密码在加载项「配置」页维护。
+- 改动：`config.yaml` 新增 options `auth_user`（默认 admin）/ `auth_pass`（password 类型）+ schema；`app/server.js` 读 `/data/options.json`（顺带让 idle_timeout / 分辨率真正生效）、会话鉴权（`vault_session` cookie，7 天，HttpOnly、存 `/data/sessions.json`）、`POST /api/login`、`POST /api/logout`、`GET /api/session`、登录失败 5 次锁 5 分钟、常数时间比较；`/vnc/*` 走 8765 反代（HTTP + WebSocket），8766 只听 127.0.0.1，不再对外；未登录访问任何页面都回登录页；`127.0.0.1` 同机调用免登录，媒体中心无需改动。
+- 新增 `app/public/login.html`（浅色单卡片，账号/密码/回车提交、错误提示），面板顶栏加「退出」，`app.js` 遇 401 自动回登录页，画面地址改为 `/vnc/vnc.html`。
+- 验证：本机 8799 端口（options 账号 admin / 密码 test1234）——LAN IP 打开首页回登录页、`/api/state` 401、错误密码 401、正确登录 200 且拿到 1 个 cookie、带会话访问面板 200（含 siteList）、`/api/state` 200、`127.0.0.1` 直连 200、未登录访问 `/vnc/vnc.html` 回登录页。
+- 备份：0.3.0 见提交 `8fa1c9f`。
+
 ## 2026-12-05 09:40 browser-vault 0.3.0：取消鉴权，端口直开
 - 原因：用户明确要求「不需要鉴权，直接打开」，不想在 HA 侧栏之外还要处理口令。
 - 改动：`app/server.js` 删除 `tokenFromRequest` / `tokenOk` / `isLoopback` / `sendAuthError`，`/api/*` 与面板、静态资源全部不校验；`app/public/app.js` 去掉 `x-vault-token` 注入与 401 口令弹窗；token 字段保留仅作标识（媒体中心仍可带，服务端忽略）。

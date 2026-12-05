@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>登录 · 浏览器凭据库</title>
+  <style>
+    :root { color-scheme: light; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: #f6f7f9; color: #1f2329;
+      font: 14px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      padding: 24px;
+    }
+    .card {
+      width: 100%; max-width: 360px; background: #fff; border: 1px solid #e6e8eb;
+      border-radius: 12px; padding: 28px 24px 24px;
+    }
+    .logo {
+      width: 44px; height: 44px; border-radius: 12px; margin: 0 auto 14px;
+      display: flex; align-items: center; justify-content: center;
+      background: linear-gradient(135deg, #4b2a86, #7a4fd0); color: #fff;
+      font-size: 18px; font-weight: 600;
+    }
+    h1 { margin: 0 0 6px; font-size: 17px; text-align: center; font-weight: 600; }
+    .sub { margin: 0 0 22px; text-align: center; color: #8a9099; font-size: 12px; }
+    label { display: block; margin-bottom: 6px; color: #5b616b; font-size: 12px; }
+    input {
+      width: 100%; height: 40px; padding: 0 12px; margin-bottom: 16px;
+      border: 1px solid #dcdfe5; border-radius: 8px; background: #fff;
+      font-size: 14px; color: #1f2329; outline: none;
+    }
+    input:focus { border-color: #7a4fd0; box-shadow: 0 0 0 3px rgba(122, 79, 208, .12); }
+    button {
+      width: 100%; height: 42px; border: 0; border-radius: 8px; cursor: pointer;
+      background: #6b46c1; color: #fff; font-size: 15px; font-weight: 500;
+    }
+    button:disabled { opacity: .6; cursor: default; }
+    .error { margin: 0 0 12px; color: #c0392b; font-size: 13px; min-height: 18px; }
+    .foot { margin-top: 18px; color: #9aa0a8; font-size: 12px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="logo">key</div>
+    <h1>浏览器凭据库</h1>
+    <p class="sub">请输入账号和密码</p>
+    <form id="form" autocomplete="off">
+      <div class="error" id="error"></div>
+      <label for="username">账号</label>
+      <input id="username" name="username" placeholder="admin" autocomplete="username" />
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" placeholder="加载项「配置」页里设置的密码" autocomplete="current-password" />
+      <button id="submit" type="submit">登录</button>
+    </form>
+    <p class="foot">账号密码在加载项「配置」页维护，改完重启生效</p>
+  </div>
+
+  <script>
+    const form = document.getElementById('form');
+    const error = document.getElementById('error');
+    const submit = document.getElementById('submit');
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      error.textContent = '';
+      submit.disabled = true;
+      try {
+        const response = await fetch('api/login', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            username: document.getElementById('username').value.trim(),
+            password: document.getElementById('password').value,
+          }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.ok) {
+          error.textContent = data.error || '登录失败';
+          submit.disabled = false;
+          return;
+        }
+        location.reload();
+      } catch (err) {
+        error.textContent = '连不上服务：' + err.message;
+        submit.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>

@@ -13,6 +13,11 @@ async function api(path, options = {}) {
     ...options,
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
+  if (response.status === 401) {
+    // 会话过期就直接回登录页
+    location.reload();
+    throw new Error('登录已失效');
+  }
   const data = await response.json().catch(() => ({ ok: false, error: '响应不是 JSON' }));
   if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
   return data;
@@ -270,6 +275,11 @@ $('btnScreenshot').addEventListener('click', async () => {
 $('btnOpenWindow').addEventListener('click', () => {
   if (!state) return;
   window.open(state.novnc.direct, '_blank', 'noopener');
+});
+
+$('btnLogout').addEventListener('click', async () => {
+  await api('api/logout', { method: 'POST' }).catch(() => {});
+  location.reload();
 });
 
 $('btnRefresh').addEventListener('click', loadLogs);

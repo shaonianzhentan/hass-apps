@@ -20,6 +20,7 @@
       <span class="chip" id="versionChip">版本 —</span>
       <button class="btn ghost small" id="btnStop">关闭浏览器</button>
       <button class="btn primary small" id="btnStart">启动浏览器</button>
+      <button class="btn ghost small" id="btnLogout">退出</button>
     </div>
   </header>
 
@@ -84,7 +85,7 @@
           <li>取结构体 cookie：<code>GET /api/cookies?domain=music.163.com</code></li>
           <li>判断是否登录：<code>GET /api/check?domain=music.163.com</code></li>
           <li>直接把浏览器拉到登录页：<code>POST /api/open {"domain":"music.163.com"}</code></li>
-          <li>鉴权头：<code>X-Vault-Token: &lt;token&gt;</code></li>
+          <li>鉴权：面板登录一次即可；同机调用（媒体中心）直连 127.0.0.1 免登录</li>
         </ul>
       </div>
 

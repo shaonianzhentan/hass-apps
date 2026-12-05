@@ -2,7 +2,9 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { WebSocketServer, WebSocket } from 'ws';
 
 import * as store from './lib/store.js';
 import { BrowserManager } from './lib/browser.js';
@@ -27,6 +29,18 @@ const APP_VERSION = appVersion();
 store.init();
 store.token(); // 首次启动就把 token 生成好，面板和调用方都能立刻看到
 
+function loadOptions() {
+  const file = path.join(process.env.DATA_DIR || '/data', 'options.json');
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8')) || {};
+  } catch {
+    return {};
+  }
+}
+const OPTS = loadOptions();
+const AUTH_USER = String(OPTS.auth_user || '').trim() || 'admin';
+const CONFIG_PASS = String(OPTS.auth_pass || '').trim();
+
 const logs = [];
 function log(line) {
   const text = String(line || '').trim();
@@ -37,13 +51,108 @@ function log(line) {
   console.log(entry);
 }
 
-const idleMinutes = Number(process.env.IDLE_TIMEOUT || 15) || 15;
+const idleMinutes = Number(OPTS.idle_timeout || process.env.IDLE_TIMEOUT || 15) || 15;
 const manager = new BrowserManager({
   idleMinutes,
-  width: Number(process.env.SCREEN_WIDTH || 1280),
-  height: Number(process.env.SCREEN_HEIGHT || 800),
+  width: Number(OPTS.display_width || process.env.SCREEN_WIDTH || 1280),
+  height: Number(OPTS.display_height || process.env.SCREEN_HEIGHT || 800),
   log,
 });
+
+/* -------------------------------- 登录鉴权 ------------------------------- */
+
+const SESSION_COOKIE = 'vault_session';
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const AUTH_PASS = CONFIG_PASS || store.generatedPassword();
+if (!CONFIG_PASS) {
+  log(`[auth] 配置页没填密码，已生成临时密码 ${AUTH_PASS}，建议去加载项「配置」页改成自己的`);
+}
+
+function clientIp(req) {
+  return String((req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/, '');
+}
+
+// 同机（host_network 下的 127.0.0.1，只有 media_hub 在用）免登录，跨机一律要登录
+function isLocal(req) {
+  const ip = clientIp(req);
+  return ip === '127.0.0.1' || ip === '::1' || ip === 'localhost';
+}
+
+function sessionIdOf(req) {
+  const match = String(req.headers.cookie || '').match(/(?:^|;\s*)vault_session=([^;]+)/);
+  return match ? decodeURIComponent(match[1]) : '';
+}
+
+function sessionStore() {
+  const value = store.sessions();
+  const items = value.items || {};
+  const now = Date.now();
+  let changed = false;
+  for (const [key, expiry] of Object.entries(items)) {
+    if (!expiry || expiry < now) {
+      delete items[key];
+      changed = true;
+    }
+  }
+  if (changed) store.saveSessions({ items });
+  return items;
+}
+
+function issueSession() {
+  const items = sessionStore();
+  const id = crypto.randomBytes(24).toString('hex');
+  items[id] = Date.now() + SESSION_TTL_MS;
+  store.saveSessions({ items });
+  return id;
+}
+
+function dropSession(req) {
+  const id = sessionIdOf(req);
+  if (!id) return;
+  const items = sessionStore();
+  delete items[id];
+  store.saveSessions({ items });
+}
+
+function loggedIn(req) {
+  if (isLocal(req)) return true;
+  const id = sessionIdOf(req);
+  if (!id) return false;
+  return Boolean(sessionStore()[id]);
+}
+
+function sameSecret(given, expected) {
+  const a = Buffer.from(String(given));
+  const b = Buffer.from(String(expected));
+  const len = Math.max(a.length, b.length, 1);
+  const pa = Buffer.alloc(len);
+  const pb = Buffer.alloc(len);
+  a.copy(pa);
+  b.copy(pb);
+  return crypto.timingSafeEqual(pa, pb) && a.length === b.length;
+}
+
+const loginFails = new Map(); // ip -> { count, until }
+function loginBlocked(req) {
+  const state = loginFails.get(clientIp(req));
+  if (!state) return false;
+  if (state.until && state.until > Date.now()) return true;
+  loginFails.delete(clientIp(req));
+  return false;
+}
+function noteLoginFail(req) {
+  const ip = clientIp(req);
+  const state = loginFails.get(ip) || { count: 0, until: 0 };
+  state.count += 1;
+  if (state.count >= 5) {
+    state.until = Date.now() + 5 * 60 * 1000;
+    state.count = 0;
+  }
+  loginFails.set(ip, state);
+}
+function clearLoginFail(req) {
+  loginFails.delete(clientIp(req));
+}
 
 /* -------------------------------- 工具函数 ------------------------------- */
 
@@ -76,10 +185,10 @@ function readBody(req) {
 
 // 不鉴权：token 仅保留为面板展示的标识，不再参与访问控制
 
-function hostBase(req) {
-  const host = (req.headers['x-forwarded-host'] || req.headers.host || '').split(':')[0];
-  if (!host) return `http://homeassistant.local`;
-  return `http://${host}`;
+// 面板页面可能是直开端口，也可能挂在 HA 的 ingress 前缀下，画面地址要跟着走
+function ingressPrefix(req) {
+  const match = String(req.url || '').match(/^\/(?:api\/)?hassio_ingress\/[^/]+/);
+  return match ? match[0] : '';
 }
 
 function siteState(site) {
@@ -107,7 +216,8 @@ function state(req) {
     browser: manager.status(),
     ports: { api: PORT, vnc: VNC_PORT },
     novnc: {
-      direct: `${hostBase(req)}:${VNC_PORT}/vnc.html?autoconnect=1&resize=scale`,
+      // 画面通过面板自己的 /vnc 反代走，带登录态，端口 8766 不再对外暴露
+      direct: `${ingressPrefix(req)}/vnc/vnc.html?autoconnect=1&resize=scale&path=${encodeURIComponent(`${ingressPrefix(req)}/vnc/websocket`)}`,
     },
     token: store.token(),
     snapshot: { rev: snapshot.rev || 0, updatedAt: snapshot.updatedAt || 0, domains: Object.keys(snapshot.domains || {}) },
@@ -127,6 +237,44 @@ async function handleApi(req, res, segments) {
 
   if (resource === 'health' && method === 'GET') {
     return json(res, 200, { ok: true, appVersion: APP_VERSION, browser: manager.status() });
+  }
+
+  if (resource === 'login' && method === 'POST') {
+    const body = await readBody(req);
+    const user = String(body.username || '').trim();
+    const pass = String(body.password || '');
+    if (loginBlocked(req)) {
+      return json(res, 429, { ok: false, error: '尝试次数过多，请 5 分钟后再试' });
+    }
+    if (!user || !pass) return json(res, 400, { ok: false, error: '请输入账号和密码' });
+    if (!sameSecret(user, AUTH_USER) || !sameSecret(pass, AUTH_PASS)) {
+      noteLoginFail(req);
+      return json(res, 401, { ok: false, error: '账号或密码不对' });
+    }
+    clearLoginFail(req);
+    const id = issueSession();
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'set-cookie': `${SESSION_COOKIE}=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+    });
+    res.end(JSON.stringify({ ok: true, user: AUTH_USER }));
+    return;
+  }
+
+  if (resource === 'logout' && method === 'POST') {
+    dropSession(req);
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'set-cookie': `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+    });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+
+  if (resource === 'session' && method === 'GET') {
+    return json(res, 200, { ok: true, user: loggedIn(req) ? AUTH_USER : '' });
   }
 
   if (resource === 'state' && method === 'GET') return json(res, 200, state(req));
@@ -340,15 +488,51 @@ const MIME = {
   '.ico': 'image/x-icon',
 };
 
-function serveStatic(req, res, pathname) {
-  const safe = pathname.replace(/\.\./g, '');
-  let file = path.join(PUBLIC_DIR, safe === '/' ? 'index.html' : safe);
-  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(PUBLIC_DIR, 'index.html');
+function serveFile(res, file) {
   res.writeHead(200, {
     'content-type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
     'cache-control': 'no-cache',
   });
   fs.createReadStream(file).pipe(res);
+}
+
+function serveLogin(res, status = 200) {
+  res.writeHead(status, {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  fs.createReadStream(path.join(PUBLIC_DIR, 'login.html')).pipe(res);
+}
+
+function serveStatic(req, res, pathname) {
+  const safe = pathname.replace(/\.\./g, '');
+  let file = path.join(PUBLIC_DIR, safe === '/' ? 'index.html' : safe);
+  if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(PUBLIC_DIR, 'index.html');
+  serveFile(res, file);
+}
+
+/* ------------------------------ 画面反代 -------------------------------- */
+
+function proxyVnc(req, res, url) {
+  if (!manager.status().running) {
+    res.writeHead(503, { 'content-type': 'text/html; charset=utf-8' });
+    res.end('<meta charset="utf-8"><body style="font:14px/1.7 system-ui;padding:24px">浏览器还没启动，先回面板点「启动浏览器」。</body>');
+    return;
+  }
+  const upstreamPath = url.replace(/^\/vnc/, '') || '/';
+  const headers = { ...req.headers, host: `127.0.0.1:${VNC_PORT}` };
+  delete headers.cookie;
+  const upstream = http.request(
+    { host: '127.0.0.1', port: VNC_PORT, path: upstreamPath, method: req.method, headers },
+    (reply) => {
+      res.writeHead(reply.statusCode || 502, reply.headers);
+      reply.pipe(res);
+    },
+  );
+  upstream.on('error', () => {
+    if (!res.headersSent) json(res, 502, { ok: false, error: '画面服务不可用' });
+  });
+  req.pipe(upstream);
 }
 
 /* --------------------------------- 服务 --------------------------------- */
@@ -362,14 +546,25 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (url.startsWith('/api/')) {
-      // 不鉴权：谁打开这个端口谁就能用（家用内网场景，按需）
+      const isOpen = url === '/api/health' || url === '/api/login';
+      if (!isOpen && !loggedIn(req)) {
+        return json(res, 401, { ok: false, error: '未登录或登录已失效' });
+      }
       const segments = url.split('/').filter(Boolean).map(decodeURIComponent);
       await handleApi(req, res, segments);
       return;
     }
 
-    // 面板页与静态资源直接打开，不再拦口令；只有跨机调用接口才需要 token
-    // （页面在未授权设备上会自己弹一次口令输入，见 app.js）
+    if (!loggedIn(req)) {
+      // 登录页自身、样式表放行；其余一律回登录页
+      if (url === '/login' || url === '/login.html' || url === '/style.css') {
+        if (url === '/style.css') return serveFile(res, path.join(PUBLIC_DIR, 'style.css'));
+        return serveLogin(res);
+      }
+      return serveLogin(res);
+    }
+
+    if (url.startsWith('/vnc/')) return proxyVnc(req, res, url);
     serveStatic(req, res, url);
   } catch (err) {
     if (!res.headersSent) json(res, 500, { ok: false, error: err.message });
@@ -377,8 +572,61 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  log(`[app] 面板已启动 http://0.0.0.0:${PORT}`);
+  log(`[app] 面板已启动 http://0.0.0.0:${PORT}（账号 ${AUTH_USER}，密码在加载项「配置」页）`);
   log(`[app] 浏览器按需启动，空闲 ${idleMinutes} 分钟自动关闭`);
+});
+
+/* --------------------------- 画面 WebSocket 反代 -------------------------- */
+
+const vncWss = new WebSocketServer({
+  noServer: true,
+  perMessageDeflate: false,
+  handleProtocols: (protocols) => (protocols.has('binary') ? 'binary' : [...protocols][0]),
+});
+
+server.on('upgrade', (req, socket, head) => {
+  let url = String(req.url || '/').split('?')[0];
+  url = url.replace(/^\/(?:api\/)?hassio_ingress\/[^/]+/, '');
+  if (!url.startsWith('/vnc/')) {
+    socket.destroy();
+    return;
+  }
+  if (!loggedIn(req)) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  if (!manager.status().running) {
+    socket.destroy();
+    return;
+  }
+  vncWss.handleUpgrade(req, socket, head, (client) => {
+    const upstream = new WebSocket(`ws://127.0.0.1:${VNC_PORT}/websockify`, { perMessageDeflate: false });
+    const pending = [];
+    let ready = false;
+    client.on('message', (data, isBinary) => {
+      if (ready) upstream.send(data, { binary: isBinary });
+      else pending.push([data, isBinary]);
+    });
+    upstream.on('open', () => {
+      ready = true;
+      while (pending.length) {
+        const [data, isBinary] = pending.shift();
+        upstream.send(data, { binary: isBinary });
+      }
+    });
+    upstream.on('message', (data, isBinary) => {
+      if (client.readyState === WebSocket.OPEN) client.send(data, { binary: isBinary });
+    });
+    const closeBoth = () => {
+      try { client.close(); } catch { /* 已关闭 */ }
+      try { upstream.close(); } catch { /* 已关闭 */ }
+    };
+    upstream.on('close', closeBoth);
+    upstream.on('error', closeBoth);
+    client.on('close', closeBoth);
+    client.on('error', closeBoth);
+  });
 });
 
 async function shutdown(signal) {

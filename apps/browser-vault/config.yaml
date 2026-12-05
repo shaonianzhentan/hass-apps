@@ -1,5 +1,5 @@
 name: 浏览器凭据库
-version: "0.3.0"
+version: "0.4.0"
 slug: "browser_vault"
 description: 一份共享浏览器：按需启动、扫码登录、对外按域名提供 cookie
 url: https://github.com/shaonianzhentan/hass-apps/tree/main/apps/browser-vault
@@ -19,8 +19,12 @@ options:
   idle_timeout: 15
   display_width: 1280
   display_height: 800
+  auth_user: admin
+  auth_pass: ""
 schema:
   idle_timeout: int(1,240)
   display_width: int(800,2560)
   display_height: int(600,1600)
+  auth_user: str
+  auth_pass: password
 image: "ghcr.io/shaonianzhentan/{arch}-browser-vault"
