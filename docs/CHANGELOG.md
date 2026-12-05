@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-05 15:10 browser-vault 0.4.5：全盘排查路径拼接，接口/登录/返回按钮一起收口
+- 排查范围：`public/index.html` 与 `public/app.js`、`public/login.html` 里的所有资源引用与请求地址，以及后端 `serveStatic`、`proxyVnc` 的路径处理。
+- 已确认没问题的：`index.html` 的 `style.css` / `app.js` 都是相对引用，ingress 下自动带前缀；`serveStatic` 已过滤 `..`；`/vnc/*` 静态读盘带目录越权校验；子进程失败不会崩服务。
+- 这次修的：`api()` 所有接口请求改为 `${pageBase()}/api/...`，页面地址末尾有没有斜杠都不会拼错；`login.html` 的登录请求同样按当前路径拼（原来写相对 `api/login`，页面不在斜杠结尾时会指错一级）；「返回」按钮的兜底跳转从写死的 `/` 改成 `${pageBase()}/`，ingress 下回面板而不是回 HA 首页。
+- 验证：本机 8809 端口模拟 ingress——`/`、`/api/hassio_ingress/TOK/`、`/api/hassio_ingress/TOK/api/health`、`/style.css`、`/api/hassio_ingress/TOK/style.css` 全部 200；`node --check` 通过。
+- 备份：0.4.4 见提交 `4695190`。
+
 ## 2026-12-05 14:40 browser-vault 0.4.4：画面地址按前端路径拼，修 ingress 下的 404
 - 现象：从 HA 面板（域名/8123）进加载项，画面 iframe 请求的是 `https://<域名>:8123/vnc/vnc.html`，HA 回 404，根本没有走到加载项，也就没有 WebSocket。
 - 原因：画面地址是后端拼的，靠 `req.url` 里有没有 `/api/hassio_ingress/<token>` 判断前缀；但 Supervisor 转发给加载项时会把这段前缀剥掉，后端永远判不出前缀，于是返回了一个从根路径开始的 `/vnc/vnc.html`，浏览器按 HA 域名根目录去解析，必然 404。局域网直开 8765 时路径就是根，所以那种访问一直正常。
