@@ -81,6 +81,23 @@ export function loggedIn(domain, cookies) {
   );
 }
 
+/**
+ * 登录态签名：只取「和登录有关」的那几个 cookie。
+ * 站点会时不时刷新埋点类 cookie（值每次都变），整串 header 比较会一直判「变了」，
+ * 所以快照改比签名：有配方的站点只认标记 cookie，其余站点只认 cookie 名单。
+ */
+export function loginSignature(domain, cookies) {
+  const list = cookiesFor(domain, cookies);
+  const known = recipe(domain);
+  if (known) {
+    return list
+      .filter((cookie) => known.markers.some((marker) => cookie.name === marker || cookie.name.includes(marker)))
+      .map((cookie) => `${cookie.name}=${cookie.value}`)
+      .join('|');
+  }
+  return list.map((cookie) => cookie.name).join('|');
+}
+
 export function describeDomain(domain, cookies) {
   const list = cookiesFor(domain, cookies);
   return {
@@ -88,6 +105,7 @@ export function describeDomain(domain, cookies) {
     cookieCount: list.length,
     loggedIn: loggedIn(domain, cookies),
     cookieHeader: headerFor(domain, cookies),
+    signature: loginSignature(domain, cookies),
     names: list.map((cookie) => cookie.name),
     httpOnly: list.filter((cookie) => cookie.httpOnly).map((cookie) => cookie.name),
   };

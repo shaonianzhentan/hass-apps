@@ -274,7 +274,11 @@ export class BrowserManager {
     }
     const changed = items.some((site) => {
       const key = normalizeDomain(site.domain);
-      return (domains[key]?.cookieHeader || '') !== (previous.domains?.[key]?.cookieHeader || '');
+      const now = domains[key]?.signature || '';
+      const before = previous.domains?.[key]?.signature;
+      // 老快照只有 header、没有 signature：这次先按 header 比，之后就都按签名比
+      if (before === undefined) return (domains[key]?.cookieHeader || '') !== (previous.domains?.[key]?.cookieHeader || '');
+      return now !== before;
     });
 
     if (!changed) {
@@ -292,7 +296,12 @@ export class BrowserManager {
         const key = normalizeDomain(site.domain);
         const current = domains[key];
         if (!current || !current.cookieHeader) continue;
-        if (current.cookieHeader === (previous.domains?.[key]?.cookieHeader || '')) continue;
+        const before = previous.domains?.[key]?.signature;
+        if (before === undefined) {
+          if (current.cookieHeader === (previous.domains?.[key]?.cookieHeader || '')) continue;
+        } else if (current.signature === before) {
+          continue;
+        }
         const result = await pushPayload({
           domain: key,
           cookie_header: current.cookieHeader,

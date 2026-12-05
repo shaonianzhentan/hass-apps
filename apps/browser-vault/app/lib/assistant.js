@@ -83,23 +83,15 @@ const HOOK = String.raw`(() => {
     }
   }
 
-  function clickSend(input) {
+  function findSendButton() {
     const buttons = [...document.querySelectorAll('button, [role="button"]')].filter(visible);
-    const hit = buttons.find((btn) => {
-      const label = btn.getAttribute('aria-label') || '';
-      const title = btn.getAttribute('title') || '';
-      return /发送|send|提交/i.test(label + title + textOf(btn));
-    });
-    if (hit && !hit.disabled) {
-      hit.click();
-      return 'button';
-    }
-    if (input) {
-      pressEnter(input);
-      return 'enter';
-    }
-    return '';
+    return buttons.find((btn) => {
+      const label = (btn.getAttribute('aria-label') || '') + ' ' + (btn.getAttribute('title') || '') + ' ' + textOf(btn);
+      return /发送|send/i.test(label);
+    }) || null;
   }
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   function commonPrefix(a, b) {
     const max = Math.min(a.length, b.length);
@@ -196,14 +188,44 @@ const HOOK = String.raw`(() => {
     }
   }
 
-  window.__vaultSend = (text) => {
+  window.__vaultSend = async (text) => {
     const input = findInput();
     if (!input) return { ok: false, error: '页面上没找到输入框' };
+    const message = String(text || '').trim();
+    if (!message) return { ok: false, error: '要发送的内容是空的' };
+
     baseText = bodyText();
-    sentText = String(text || '').trim();
-    setText(input, sentText);
-    const method = clickSend(input);
-    if (!method) return { ok: false, error: '没找到发送按钮，按回车也没发出去' };
+    sentText = message;
+    input.focus();
+    setText(input, message);
+
+    // 豆包的发送按钮要等编辑器拿到内容后才会出现/可点，
+    // 而且合成 Enter 它不认（实测填字后按回车，字还在框里），所以以点按钮为准，点完用“输入框是否被清空”验证真的发出去了
+    let method = '';
+    let cleared = false;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      await sleep(attempt === 0 ? 150 : 250);
+      const button = findSendButton();
+      if (button && !button.disabled) {
+        button.click();
+        method = 'button';
+      } else if (attempt >= 2) {
+        pressEnter(input);
+        method = method || 'enter';
+      }
+      await sleep(200);
+      if (textOf(input) === '') {
+        cleared = true;
+        break;
+      }
+      // 内容被清掉又被填回（或压根没动），补一次再试
+      if (textOf(input) !== message) setText(input, message);
+    }
+
+    if (!cleared) {
+      return { ok: false, error: '点了发送但输入框没清空，消息很可能没发出去（可能要登录，或页面改版）' };
+    }
+
     active = true;
     lastReply = '';
     startedAt = Date.now();
@@ -211,9 +233,9 @@ const HOOK = String.raw`(() => {
     sentConfirmed = false;
     stopPoll();
     pollTimer = setInterval(poll, 250);
-    emit({ type: 'sent', method });
+    emit({ type: 'sent', method: method || 'button' });
     setTimeout(poll, 300);
-    return { ok: true, method };
+    return { ok: true, method: method || 'button' };
   };
 
   window.__vaultProbe = () => {
@@ -375,25 +397,50 @@ export class AssistantHub {
     }
   }
 
-  async waitReady(session, timeout = 20000) {
-    const deadline = Date.now() + timeout;
+  async waitReady(session, timeout = 30000) {
+    const startedAt = Date.now();
+    const deadline = startedAt + timeout;
+    let reloaded = false;
     while (Date.now() < deadline) {
       try {
-        const ok = await cdp.evaluateIn(
+        const probe = await cdp.evaluateIn(
           session.targetId,
-          'Boolean(window.__vaultProbe && window.__vaultProbe().input)',
+          '(window.__vaultProbe ? window.__vaultProbe() : null)',
           3000,
         );
-        if (ok) {
+        if (probe && probe.input) {
           this.log(`[assistant] 页面就绪 ${session.site.name}`);
           return true;
+        }
+        // 页面还是白的（正文几乎为空），且已经给了 10 秒：重载一次再等
+        if (probe && !reloaded && (probe.bodyLen || 0) < 60 && Date.now() - startedAt > 10000) {
+          reloaded = true;
+          this.log(`[assistant] 页面几乎是空的，重载一次`);
+          await cdp.evaluateIn(session.targetId, 'location.reload()', 3000).catch(() => {});
         }
       } catch {
         /* 页面还在加载 */
       }
       await new Promise((resolve) => setTimeout(resolve, 600));
     }
-    throw new Error(`${session.site.name} 页面没准备好（没找到输入框），可能是没登录或页面改版`);
+
+    // 失败时把页面真实状态带进错误里，别只说一句“没找到输入框”
+    let detail = '';
+    try {
+      const probe = await cdp.evaluateIn(
+        session.targetId,
+        '(window.__vaultProbe ? window.__vaultProbe() : null)',
+        3000,
+      );
+      if (probe) {
+        const tail = String(probe.bodyTail || '').replace(/\s+/g, ' ').slice(-120);
+        const looksLogin = /登录|扫码|登录后/.test(String(probe.bodyTail || ''));
+        detail = `（当前页 ${probe.url || '?'}，正文 ${probe.bodyLen || 0} 字${looksLogin ? '，页面上有登录入口，基本是没登录' : ''}：${tail}）`;
+      }
+    } catch {
+      detail = '（页面脚本执行不通，标签页可能已经崩了）';
+    }
+    throw new Error(`${session.site.name} 页面没准备好（没找到输入框）${detail}`);
   }
 
   async chat({ site, conversationId, text, prompt, timeout = 45000, onDelta = null }) {

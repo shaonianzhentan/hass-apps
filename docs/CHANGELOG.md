@@ -1,5 +1,16 @@
 # 变更记录
 
+## 2026-12-05 23:20 browser-vault 0.5.4：真机上验出来的两个坑（发送要按钮、签名只认登录 cookie）
+- 原因：拿真实豆包页面（Chrome + CDP，注：未登录态）跑了一遍注入脚本，发现两件事：合成 Enter 根本发不出去（填完字按回车，字还留在输入框里，页面只多了输入框里的那几个字）；而「每 5 秒登录态变化」在 0.5.3 排序后仍会出现——豆包的埋点 cookie 值本身就在变，整串 header 比较挡不住。
+- 改动：
+  - `app/lib/assistant.js` 的 `__vaultSend` 改成 async：填字后等 150ms 找 `aria-label=发送` 的按钮点击，点完检查输入框是否被清空；没清空就补字重试最多 6 次，还不行就返回「点了发送但输入框没清空」而不是假装成功。合成 Enter 只留作兜底。
+  - `app/lib/cookies.js` 新增 `loginSignature()`：有配方的站点只取标记 cookie（豆包是 `sessionid/sessionid_ss/sid_tt/uid_tt/uid_tt_ss`），其余站点只取 cookie 名单；`describeDomain` 带出 `signature`。
+  - `app/lib/browser.js` 快照变化改用 signature 比较（老快照没有 signature 时退回 header 比一次），推送也按 signature 判断。
+  - `waitReady` 超时从 20s 提到 30s，页面正文几乎为空时重载一次；失败时把真实页面状态写进错误：URL、正文字数、末尾 120 字，并识别「页面上有登录入口」。
+  - 版本 0.5.3 → 0.5.4。
+- 验证：真实豆包页面（`www.doubao.com/chat/`，Chrome 158 headless + CDP）实测——`findInput` 能找到 `DIV[contenteditable]`；`__vaultSend` 返回 `{ok:true, method:'button'}`，发送按钮 `aria-label=发送` 在输入框右侧；未登录时点发送只会弹登录、拿不到回复。签名测试：埋点 cookie 换值后 header 变、signature 不变；换 sessionid 后 signature 变。
+- 备份：0.5.3 见提交 `2d9f992`。
+
 ## 2026-12-05 22:10 browser-vault 0.5.3：登录态不再假变化、推送按域名投递、目标不累积
 - 原因：日志里每 5 秒一次「登录态变化 rev=57…62」并重推 cookie，media_hub 回 HTTP 400 刷屏；「4 个目标」说明 webhook 登记有残留。
 - 改动：
