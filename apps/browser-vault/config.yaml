@@ -1,5 +1,5 @@
 name: 浏览器凭据库
-version: "0.4.1"
+version: "0.4.2"
 slug: "browser_vault"
 description: 一份共享浏览器：按需启动、扫码登录、对外按域名提供 cookie
 url: https://github.com/shaonianzhentan/hass-apps/tree/main/apps/browser-vault

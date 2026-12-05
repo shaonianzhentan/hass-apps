@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-05 13:20 browser-vault 0.4.2：启动直接开网易云，画面不再等手动启动
+- 现象：启动浏览器后画面里是 HA 的页面；局域网打开画面是黑屏。
+- 原因：浏览器用的是持久 profile（`/data/profile`），停止时是直接 kill，Chromium 把这次退出记成「异常退出」，下次启动顺手恢复上次标签，就把之前浏览过的 HA 页面翻出来了；启动参数又固定是 `about:blank`，等于没指定要开什么。黑屏是画面页在浏览器没跑起来时只回一个 503 提示，页面本身看着就是黑的。
+- 改动：`app/lib/browser.js` 启动参数改为传入目标网址（默认取第一个站点的登录地址，即网易云），补 `--disable-session-crashed-bubble` / `--hide-crash-restore-bubble`，启动前把 `Default/Preferences` 里的 `exit_type` 重置为 `Normal`；`app/server.js` `/api/browser/start` 支持可选 `url/domain`，不传就用第一个站点；`/vnc/*` 打开时若浏览器没运行会自动拉起，失败才回 503。
+- 验证：`node --check` 通过；启动目标与默认站点取值在 0.4.1 的本地测试链路上确认可用（浏览器进程本身只能在容器里起，本机 Windows 无 Chromium 环境）。
+- 备份：0.4.1 见提交 `5922e00`。
+
 ## 2026-12-05 12:40 browser-vault 0.4.1：修「登录后看不到画面」
 - 原因：0.4.0 里 HTTPS 访问时面板主动隐藏了画面框（还按旧的跨域 http 画面写的判断），实际画面已走同源 `/vnc` 反代，不该再隐藏；另外 noVNC 的 `path` 参数带了前导斜杠，会拼出 `//vnc/websocket`，WebSocket 路由匹配不上，导致画面一直黑着。
 - 改动：`app/public/app.js` 去掉 HTTPS 分支，浏览器运行就显示画面框；`app/server.js` 画面地址的 `path` 改为 `vnc/websocket`（ingress 下为 `api/hassio_ingress/<tok>/vnc/websocket`，同样无前导斜杠）；新增 `normalizePath()` 收敛重复斜杠与 ingress 前缀，HTTP 与 WebSocket 反代都走它，`/websockify` 也接受；反代失败、WS 未登录、浏览器未运行都写面板日志。

@@ -106,7 +106,7 @@ export class BrowserManager {
 
   /* --------------------------------- 生命周期 ----------------------------- */
 
-  async start() {
+  async start(target = '') {
     if (this.running) {
       this.touch();
       return { ok: true, already: true, status: this.status() };
@@ -128,6 +128,18 @@ export class BrowserManager {
         }
       }
 
+      // 上次是被 kill 掉的，profile 里还留着实「异常退出」，浏览器会顺手恢复旧标签
+      try {
+        const prefFile = `${PROFILE_DIR}/Default/Preferences`;
+        if (fs.existsSync(prefFile)) {
+          const raw = JSON.parse(fs.readFileSync(prefFile, 'utf8'));
+          raw.profile = { ...(raw.profile || {}), exit_type: 'Normal', exited_cleanly: true };
+          fs.writeFileSync(prefFile, JSON.stringify(raw));
+        }
+      } catch {
+        /* 读坏了不影响启动 */
+      }
+
       this.spawnProcess('chromium', CHROMIUM_BIN, [
         '--no-sandbox',
         '--disable-dev-shm-usage',
@@ -141,7 +153,10 @@ export class BrowserManager {
         `--user-data-dir=${PROFILE_DIR}`,
         `--remote-debugging-port=${DEBUG_PORT}`,
         `--window-size=${this.width},${this.height}`,
-        'about:blank',
+        // 上次是被 kill 掉的，Chromium 会以「崩溃后恢复」方式把旧标签带回来（比如把 HA 页面翻出来）
+        '--disable-session-crashed-bubble',
+        '--hide-crash-restore-bubble',
+        String(target || 'about:blank'),
       ]);
 
       await browserReady();
@@ -235,7 +250,7 @@ export class BrowserManager {
     }
     if (!url) throw new Error('请输入要打开的网址或已登记的域名');
     if (!/^https?:\/\//i.test(url)) url = `https://${url.replace(/^\/+/, '')}`;
-    if (!this.running) await this.start();
+    if (!this.running) await this.start(url);
     this.touch();
     await navigate(url);
     this.log(`[browser] 打开 ${url}`);

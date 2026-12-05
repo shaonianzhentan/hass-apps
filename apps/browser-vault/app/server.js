@@ -309,7 +309,16 @@ async function handleApi(req, res, segments) {
   if (resource === 'browser') {
     if (id === 'start' && method === 'POST') {
       manager.touch();
-      const result = await manager.start();
+      // 不指定就开第一个站点（网易云），免得开出来是个空标签或上次残留的页面
+      let target = '';
+      try {
+        const body = await readBody(req);
+        target = String(body.url || body.domain || '').trim();
+      } catch {
+        /* 没 body 就用默认站点 */
+      }
+      if (!target) target = store.sites().items[0]?.loginUrl || '';
+      const result = await manager.start(target);
       return json(res, result.ok ? 200 : 500, result);
     }
     if (id === 'stop' && method === 'POST') return json(res, 200, await manager.stop('面板手动关闭'));
@@ -527,10 +536,18 @@ function serveStatic(req, res, pathname) {
 
 /* ------------------------------ 画面反代 -------------------------------- */
 
-function proxyVnc(req, res, url) {
+async function proxyVnc(req, res, url) {
+  // 打开画面就自动把浏览器拉起来，少一步操作
+  if (!manager.status().running) {
+    try {
+      await manager.start(store.sites().items[0]?.loginUrl || '');
+    } catch (err) {
+      log(`[vnc] 自动启动浏览器失败：${err.message}`);
+    }
+  }
   if (!manager.status().running) {
     res.writeHead(503, { 'content-type': 'text/html; charset=utf-8' });
-    res.end('<meta charset="utf-8"><body style="font:14px/1.7 system-ui;padding:24px">浏览器还没启动，先回面板点「启动浏览器」。</body>');
+    res.end('<meta charset="utf-8"><body style="font:14px/1.7 system-ui;padding:24px">浏览器没起来，去面板「日志」看最后几行。</body>');
     return;
   }
   const upstreamPath = url.replace(/^\/vnc/, '') || '/';
@@ -577,7 +594,7 @@ const server = http.createServer(async (req, res) => {
       return serveLogin(res);
     }
 
-    if (url.startsWith('/vnc/')) return proxyVnc(req, res, url);
+    if (url.startsWith('/vnc/')) return await proxyVnc(req, res, url);
     serveStatic(req, res, url);
   } catch (err) {
     if (!res.headersSent) json(res, 500, { ok: false, error: err.message });
