@@ -209,6 +209,46 @@ export async function connectTarget(targetId) {
   return { client, target };
 }
 
+/**
+ * 把文字“敲”进页面输入框：
+ * 页面里 execCommand 填的字，编辑器（豆包用的是自绘 contenteditable）可能不认，发送会被吞；
+ * 走 CDP 的 Input.insertText 才是真实输入事件，实测豆包点发送后能把字正常带走。
+ */
+export async function typeIntoInput(targetId, text, timeout = 8000) {
+  const findInput = `([...document.querySelectorAll('div[contenteditable="true"], textarea')]
+    .filter((el) => { const rect = el.getBoundingClientRect(); return rect.width > 0 && rect.height > 0; })
+    .sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom)[0] || null)`;
+  const { client } = await connectTarget(targetId);
+  try {
+    const focused = await client.send(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          const el = ${findInput};
+          if (!el) return false;
+          el.focus();
+          try {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            range.collapse(false);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+          } catch (err) { /* textarea 之类没有 selection 也照样能输入 */ }
+          return true;
+        })()`,
+        returnByValue: true,
+      },
+      timeout,
+    );
+    if (!focused.result || focused.result.value !== true) throw new Error('页面上没找到输入框');
+    await client.send('Input.insertText', { text: String(text) }, timeout);
+    return true;
+  } finally {
+    client.close();
+  }
+}
+
 /** 在指定标签页里执行一段表达式，返回值取 value */
 export async function evaluateIn(targetId, expression, timeout = 8000) {
   const { client } = await connectTarget(targetId);

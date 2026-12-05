@@ -1,5 +1,20 @@
 # 变更记录
 
+## 2026-12-05 19:40 browser-vault 0.5.5：登录态真机跑通，采集改读消息正文块（这才是“没采集到回复”的真因）
+- 原因：在用户的真实登录态页面上（Chrome 158 可见窗口 + CDP，笔记本本机）实测，发送其实一直是好的，问题全在采集。`document.body.innerText` 里，左侧会话列表在发消息后会插入新条目，整个前缀直接变了；用前后缀差量切出来的“新增文字”只剩底栏那几行（实测只有 35 字：`生成 PPT 生成 帮我写作 音乐生成 图片生成 更多技能 快速`），所以永远报「没采集到回复内容」。同时顺带确认：页面里 `execCommand` 填的字，豆包的自绘 contenteditable 编辑器不一定认，用 CDP 的 `Input.insertText` 敲进去才稳。
+- 改动：
+  - `app/lib/cdp.js` 新增 `typeIntoInput(targetId, text)`：先聚焦并把光标落到末尾，再发 `Input.insertText`，作为页面内填字的上游手段。
+  - `app/lib/assistant.js` 注入脚本新增 `answerBlocks()/readAnswer(message)`：豆包对话区是虚拟列表 `div.list_items > div.v_list_row`，正文在行内 `[class*="md-box-root"]`；`readAnswer` 先定位自己那条提问块，取其后第一块非空正文，`cleanTail` 去掉“复制/重新生成/免费”等尾巴。采集与流式增量全改走这里，不再碰 `body.innerText`。
+  - `__vaultSend(text, options)` 支持 `options.typed`：字已由 CDP 敲进去时页面里不再重复填；`chat()` 先 `typeIntoInput`，失败再退回页面内填字。
+  - 稳定性判定 1.3 秒 → 2.2 秒（实测两段文字之间可能隔 1 秒以上）；`stalled` 诊断改为报告“是否已出现正文块”。
+  - 版本 0.5.4 → 0.5.5。
+- 验证（真实登录态，逐步实测）：
+  - 发送：`Input.insertText` + 点 `button[aria-label=发送]`，连续两轮都正常上屏（提问气泡出现在消息列表）。
+  - 回复：容器取到 `我是豆包，字节跳动自研的 AI 助手。…`（100 字）；`md-box-root` 取的正文不含时间、“免费”、追问推荐等杂项。
+  - 流式：提问「用三百字介绍西湖历史」，0.4 秒采样，正文从 0 长到 331 字，抓到 11 次递增（单次 +12～+71 字），证明是一段段吐出来的。
+  - 未登录对比：全新 profile 下点发送后站点直接 `passport/web/logout` 并跳 `?from_logout=1`，无回复——网页版匿名不可用，必须先登录。
+- 备份：0.5.4 见提交 `0fad29a`。
+
 ## 2026-12-05 23:20 browser-vault 0.5.4：真机上验出来的两个坑（发送要按钮、签名只认登录 cookie）
 - 原因：拿真实豆包页面（Chrome + CDP，注：未登录态）跑了一遍注入脚本，发现两件事：合成 Enter 根本发不出去（填完字按回车，字还留在输入框里，页面只多了输入框里的那几个字）；而「每 5 秒登录态变化」在 0.5.3 排序后仍会出现——豆包的埋点 cookie 值本身就在变，整串 header 比较挡不住。
 - 改动：

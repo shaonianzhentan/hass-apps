@@ -43,6 +43,32 @@ const HOOK = String.raw`(() => {
   const textOf = (el) => String((el && (el.innerText || el.textContent)) || '').trim();
   const bodyText = () => String(document.body ? document.body.innerText : '').replace(/\u00a0/g, ' ');
 
+  // 豆包的对话区是虚拟列表（div.list_items > div.v_list_row），每条消息的正文在行内的 [class*="md-box-root"]。
+  // 之前拿 document.body.innerText 做前后缀差量，左侧会话列表一插新条目整个前缀就变了，差量只剩底栏几行字，
+  // 于是永远“没采集到回复”。这里只读消息正文块，跟左侧列表无关。
+  function answerBlocks() {
+    return [...document.querySelectorAll('[class*="md-box-root"]')]
+      .filter(visible)
+      .map((el) => textOf(el));
+  }
+
+  function readAnswer(message) {
+    const blocks = answerBlocks();
+    if (!blocks.length) return '';
+    // 找到自己那条提问所在块，后面的第一块非空正文就是回答
+    let idx = -1;
+    for (let i = blocks.length - 1; i >= 0; i -= 1) {
+      const text = blocks[i];
+      if (message && (text === message || text.includes(message))) { idx = i; break; }
+    }
+    const after = idx >= 0 ? blocks.slice(idx + 1) : blocks;
+    for (let i = after.length - 1; i >= 0; i -= 1) {
+      const text = cleanTail(after[i]);
+      if (text && text !== message) return text;
+    }
+    return '';
+  }
+
   function findInput() {
     const list = [
       ...document.querySelectorAll('div[contenteditable="true"]'),
@@ -159,7 +185,7 @@ const HOOK = String.raw`(() => {
 
   function restartStable() {
     if (stableTimer) clearTimeout(stableTimer);
-    stableTimer = setTimeout(() => finish('stable'), 1300);
+    stableTimer = setTimeout(() => finish('stable'), 2200);
   }
 
   function poll() {
@@ -168,36 +194,35 @@ const HOOK = String.raw`(() => {
       finish('timeout');
       return;
     }
-    const current = bodyText();
-    if (current !== baseText) sentConfirmed = true;
-    let tail = extractAdded(baseText, current).replace(/\u00a0/g, ' ').trim();
-    if (sentText && tail.indexOf(sentText) === 0) tail = tail.slice(sentText.length).trim();
-    tail = cleanTail(tail);
-    if (!tail) {
-      // 发出去 6 秒还没任何新增文字：告诉 Node 侧，好在失败时报准确的因
+    const answer = readAnswer(sentText);
+    if (answer) sentConfirmed = true;
+    if (!answer) {
+      // 发出去 6 秒还没有任何正文：告诉 Node 侧，好在失败时报准确的因
       if (!stalledSent && !lastReply && Date.now() - startedAt > 6000) {
         stalledSent = true;
-        emit({ type: 'stalled', bodyChanged: current !== baseText, chars: current.length });
+        emit({ type: 'stalled', bodyChanged: answerBlocks().length > 0, chars: bodyText().length });
       }
       return;
     }
-    if (tail !== lastReply) {
-      lastReply = tail;
-      emit({ type: 'delta', text: tail });
+    if (answer !== lastReply) {
+      lastReply = answer;
+      emit({ type: 'delta', text: answer });
       restartStable();
     }
   }
 
-  window.__vaultSend = async (text) => {
+  // options.typed = 由 Node 侧用 CDP 的 Input.insertText 真实敲进去的，页面里就不用再填一遍
+  window.__vaultSend = async (text, options) => {
     const input = findInput();
     if (!input) return { ok: false, error: '页面上没找到输入框' };
     const message = String(text || '').trim();
     if (!message) return { ok: false, error: '要发送的内容是空的' };
+    const opts = options || {};
 
     baseText = bodyText();
     sentText = message;
     input.focus();
-    setText(input, message);
+    if (!opts.typed) setText(input, message);
 
     // 豆包的发送按钮要等编辑器拿到内容后才会出现/可点，
     // 而且合成 Enter 它不认（实测填字后按回车，字还在框里），所以以点按钮为准，点完用“输入框是否被清空”验证真的发出去了
@@ -468,10 +493,20 @@ export class AssistantHub {
       };
     });
 
+    // 先把字用 CDP 的 Input.insertText 真实敲进输入框（页面里 execCommand 填的字编辑器可能不认），
+    // 再让页面脚本点发送；敲不进去就退回页面内自己填
+    let typed = true;
+    try {
+      await cdp.typeIntoInput(session.targetId, message, 5000);
+    } catch (err) {
+      typed = false;
+      this.log(`[assistant] CDP 输入失败，退回页面内填字：${err.message}`);
+    }
+
     const sent = await cdp.evaluateIn(
       session.targetId,
-      `window.__vaultSend ? window.__vaultSend(${JSON.stringify(message)}) : {ok:false,error:'页面脚本没注入'}`,
-      4000,
+      `window.__vaultSend ? window.__vaultSend(${JSON.stringify(message)}, ${JSON.stringify({ typed })}) : {ok:false,error:'页面脚本没注入'}`,
+      5000,
     );
     if (!sent || sent.ok !== true) {
       if (session.done) session.done('');
