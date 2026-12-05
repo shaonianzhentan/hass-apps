@@ -441,21 +441,32 @@ async function handleApi(req, res, segments) {
   }
 
   if (resource === 'hooks') {
-    if (method === 'GET') return json(res, 200, { ok: true, ids: store.hooks().ids });
+    if (method === 'GET') {
+      const current = store.hooks();
+      return json(res, 200, { ok: true, ids: current.ids, entries: current.entries });
+    }
     if (method === 'POST') {
       const body = await readBody(req);
       const hookId = String(body.id || body.hookId || '').trim();
       if (!hookId) return json(res, 400, { ok: false, error: 'id 必填' });
+      const app = String(body.app || '').trim();
+      const domains = Array.isArray(body.domains)
+        ? [...new Set(body.domains.map((item) => normalizeDomain(item)).filter(Boolean))]
+        : [];
       const current = store.hooks();
-      if (!current.ids.includes(hookId)) current.ids.push(hookId);
-      store.saveHooks(current);
-      return json(res, 200, { ok: true, ids: current.ids });
+      // 同一个集成换 id 再登记时，把它的旧目标摘掉，避免目标越积越多
+      const kept = app
+        ? current.entries.filter((entry) => entry.app !== app || entry.id === hookId)
+        : current.entries.filter((entry) => entry.id !== hookId);
+      kept.push({ id: hookId, app, domains });
+      store.saveHooks({ entries: kept });
+      return json(res, 200, { ok: true, ids: kept.map((entry) => entry.id), entries: kept });
     }
     if (id && method === 'DELETE') {
       const current = store.hooks();
-      current.ids = current.ids.filter((item) => item !== id);
-      store.saveHooks(current);
-      return json(res, 200, { ok: true, ids: current.ids });
+      const kept = current.entries.filter((entry) => entry.id !== id);
+      store.saveHooks({ entries: kept });
+      return json(res, 200, { ok: true, ids: kept.map((entry) => entry.id) });
     }
   }
 

@@ -51,8 +51,18 @@ function cookieMatch(cookieDomain, siteDomain) {
   return sd === cd || sd.endsWith(`.${cd}`) || cd.endsWith(`.${sd}`);
 }
 
+/**
+ * cookie 排序键：CDP 的返回顺序不稳定，不排序的话每次拼出来的 header 都可能不同，
+ * 上层「登录态变没变」的整串比较就会每 5 秒误判一次。
+ */
+function cookieSortKey(cookie) {
+  return [cookie.name || '', cookie.domain || '', cookie.path || ''].join('\u0000');
+}
+
 export function cookiesFor(domain, cookies) {
-  return (cookies || []).filter((cookie) => cookieMatch(cookie.domain, domain));
+  return (cookies || [])
+    .filter((cookie) => cookieMatch(cookie.domain, domain))
+    .sort((a, b) => cookieSortKey(a).localeCompare(cookieSortKey(b)));
 }
 
 export function headerFor(domain, cookies) {

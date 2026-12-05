@@ -1,5 +1,16 @@
 # 变更记录
 
+## 2026-12-05 22:10 browser-vault 0.5.3：登录态不再假变化、推送按域名投递、目标不累积
+- 原因：日志里每 5 秒一次「登录态变化 rev=57…62」并重推 cookie，media_hub 回 HTTP 400 刷屏；「4 个目标」说明 webhook 登记有残留。
+- 改动：
+  - `app/lib/cookies.js`：`cookiesFor()` 按 `name/domain/path` 排序后再拼 header。CDP 返回的 cookie 顺序不稳定，整串比较就会每次判「变了」。
+  - `app/lib/store.js`：hooks 存储从 `{ ids }` 升级为 `{ entries: [{ id, app, domains }] }`，老文件自动迁移，旧格式仍可读。
+  - `app/server.js`：`POST /api/hooks` 接受 `app` 与 `domains`；同一 `app` 换 id 再登记时自动摘掉旧目标，避免累积；`GET /api/hooks` 一并返回 entries。
+  - `app/lib/push.js`：按 payload 的 `domain` 只投递给关心它的目标（没声明 domains 的老登记仍全收），日志里的失败项用 id 前 8 位，便于对照。
+  - 版本 0.5.2 → 0.5.3。
+- 验证：`node --check` 三个文件全过；store 迁移与域名过滤用临时 DATA_DIR 跑过（老 `{ids:[...]}` 能读成 entries、豆包域只命中声明了豆包的目标）。
+- 备份：0.5.2 见提交 `237f47f`。
+
 ## 2026-12-05 21:20 browser-vault 0.5.2：修回复采集（前缀+后缀差量）与失败原因可读化
 - 原因：语音小助手首次真机提问报「没采集到回复内容」，拿不到任何回答；日志无法区分“消息没发出去”和“发出去了但没识别出回复”。
 - 改动：

@@ -119,14 +119,30 @@ export function saveSessions(value) {
 
 /* --------------------------------- 推送 --------------------------------- */
 
+/**
+ * 推送目标：{ entries: [{ id, app, domains }] }。
+ * 老版本只存了 { ids: [...] }，这里统一升级成 entries（domains 空数组 = 全收）。
+ */
 export function hooks() {
-  const saved = readJson(FILES.hooks, null);
-  if (saved && Array.isArray(saved.ids)) return saved;
-  const fresh = { ids: [] };
-  writeJson(FILES.hooks, fresh);
-  return fresh;
+  const saved = readJson(FILES.hooks, null) || {};
+  const entries = [];
+  const remember = (item) => {
+    const id = String((item && item.id) || '').trim();
+    if (!id || entries.some((entry) => entry.id === id)) return;
+    entries.push({
+      id,
+      app: String((item && item.app) || '').trim(),
+      domains: Array.isArray(item && item.domains) ? item.domains.filter(Boolean) : [],
+    });
+  };
+  if (Array.isArray(saved.entries)) saved.entries.forEach(remember);
+  if (Array.isArray(saved.ids)) saved.ids.forEach((id) => remember({ id }));
+  const value = { entries };
+  if (JSON.stringify(saved) !== JSON.stringify(value)) writeJson(FILES.hooks, value);
+  return { ids: entries.map((entry) => entry.id), entries };
 }
 
 export function saveHooks(value) {
-  writeJson(FILES.hooks, value);
+  const entries = Array.isArray(value && value.entries) ? value.entries : [];
+  writeJson(FILES.hooks, { entries });
 }
