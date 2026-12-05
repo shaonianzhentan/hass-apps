@@ -27,7 +27,7 @@ HA 左侧菜单进「浏览器凭据库」：
 
 ## 接口
 
-所有接口（除 `/api/health`）都要带 `X-Vault-Token` 或 `Authorization: Bearer <token>`；通过 ingress 访问时由 HA 鉴权。
+接口鉴权：通过 ingress（HA 侧栏）或从本机回环 `127.0.0.1` 访问直接放行；从其他机器访问需要带 `X-Vault-Token` 或 `Authorization: Bearer <token>`，或在面板里输入一次口令（存本机浏览器，之后不用再输）。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |

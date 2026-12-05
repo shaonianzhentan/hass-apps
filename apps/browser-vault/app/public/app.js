@@ -8,11 +8,22 @@ let lastShot = '';
 /* --------------------------------- 请求 --------------------------------- */
 
 async function api(path, options = {}) {
+  const stored = localStorage.getItem('vaultToken') || '';
+  const headers = { 'content-type': 'application/json', ...(options.headers || {}) };
+  if (stored) headers['x-vault-token'] = stored;
   const response = await fetch(path, {
-    headers: { 'content-type': 'application/json', ...(options.headers || {}) },
+    headers,
     ...options,
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
+  if (response.status === 401) {
+    // 跨机打开时输入一次口令即可，之后存在本机浏览器里，不用再改地址
+    const entered = window.prompt('这台设备还没授权，请输入访问口令（HA 面板「接口」页可复制）');
+    if (entered && entered.trim()) {
+      localStorage.setItem('vaultToken', entered.trim());
+      return api(path, options);
+    }
+  }
   const data = await response.json().catch(() => ({ ok: false, error: '响应不是 JSON' }));
   if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
   return data;

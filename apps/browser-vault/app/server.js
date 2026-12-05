@@ -90,6 +90,12 @@ function tokenOk(req) {
   return !!provided && provided === store.token();
 }
 
+// 本机（含 host_network 下的 127.0.0.1）视为可信来源：媒体中心和面板都在这台机器上
+function isLoopback(req) {
+  const addr = String((req.socket && req.socket.remoteAddress) || '');
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
 function hostBase(req) {
   const host = (req.headers['x-forwarded-host'] || req.headers.host || '').split(':')[0];
   if (!host) return `http://homeassistant.local`;
@@ -376,9 +382,9 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (url.startsWith('/api/')) {
-      // 健康检查不带 token 也放行，只回版本和运行状态；面板走 ingress 由 HA 鉴权
+      // 健康检查免鉴权；ingress（HA 已鉴权）与本机回环视为可信；其余来源需要 token
       const openPath = url === '/api/health';
-      if (!viaIngress && !openPath) {
+      if (!openPath && !viaIngress && !isLoopback(req)) {
         if (!tokenOk(req)) return sendAuthError(res);
       }
       const segments = url.split('/').filter(Boolean).map(decodeURIComponent);
@@ -386,26 +392,8 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // 面板同样需要口令：走 ingress 时由 HA 鉴权，直连时必须带 token
-    if (!viaIngress && !tokenOk(req)) {
-      const query = new URL(original, 'http://vault.local').searchParams;
-      const provided = String(query.get('token') || '').trim();
-      if (provided && provided === store.token()) {
-        res.writeHead(302, {
-          'set-cookie': `vault_token=${encodeURIComponent(provided)}; Path=/; HttpOnly; SameSite=Lax`,
-          location: url,
-        });
-        res.end();
-        return;
-      }
-      res.writeHead(401, { 'content-type': 'text/html; charset=utf-8' });
-      res.end(
-        '<meta charset="utf-8"><body style="font:14px/1.6 sans-serif;padding:24px">'
-        + '<h3>需要口令</h3><p>在地址后加 <code>?token=...</code>，token 见面板「接口」页或 <code>/data/vault.key</code>。</p>'
-        + '</body>',
-      );
-      return;
-    }
+    // 面板页与静态资源直接打开，不再拦口令；只有跨机调用接口才需要 token
+    // （页面在未授权设备上会自己弹一次口令输入，见 app.js）
     serveStatic(req, res, url);
   } catch (err) {
     if (!res.headersSent) json(res, 500, { ok: false, error: err.message });

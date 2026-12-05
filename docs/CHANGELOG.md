@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-05 08:10 browser-vault 0.2.0：面板不再要地址带 token
+- 原因：用户反馈打开面板必须在地址后加 `?token=...`，太麻烦。
+- 改动：`app/server.js` 去掉面板页/静态资源的 401 拦截，改为直接可打开；接口鉴权规则改为「ingress（HA 已鉴权）或本机回环 127.0.0.1 直接放行，其余来源才校验 token（`X-Vault-Token` / `Authorization: Bearer` / cookie 任一）」；`app/public/app.js` 增加 request 头自动带 `x-vault-token`（从 localStorage），遇到 401 弹一次口令输入并记住，不再要求改地址。
+- 验证：本机 8797 端口自测——`GET /` 200、`/api/state` 回环 200、`/api/cookies` 回环 200；用本机 LAN IP 访问 `/api/state` 返回 401、带 `x-vault-token` 返回 200，确认跨机仍需口令。
+- 备份：0.1.0 见提交 `77c1d78`。
+
 ## 2026-12-04 21:50 CI 改为多应用自动发现
 - 原因：`build.yml` 原先硬编码 `apps/frpc`，新增 `apps/browser-vault` 后 Actions 显示 success 但根本没构建新应用（GHCR 上 `amd64-browser-vault` 匿名拉取 DENIED 即由此而来）。
 - 改动：`.github/workflows/build.yml` 改写——`meta` 作业用 python 扫描 `apps/*/config.yaml` 与 `build.yaml`，产出「应用 × 架构」矩阵；`build` 作业按矩阵逐个构建推送 `ghcr.io/<owner>/<arch>-<应用目录名>:<version>` 与 `:latest`，缓存 scope 按应用隔离。
