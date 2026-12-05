@@ -59,6 +59,18 @@ function renderSites(sites) {
   });
 }
 
+// 画面地址按当前页面实际路径拼：HA 的 ingress 前缀只有前端知道
+// （Supervisor 转发时会把它剥掉，后端 req.url 里根本没有）
+function pageBase() {
+  return location.pathname.replace(/\/index\.html$/, '').replace(/\/$/, '');
+}
+
+function vncUrl() {
+  const base = pageBase();
+  const ws = `${base.replace(/^\//, '')}${base ? '/' : ''}vnc/websocket`;
+  return `${base}/vnc/vnc.html?autoconnect=1&resize=scale&path=${encodeURIComponent(ws)}`;
+}
+
 function renderBrowser(browser, novnc) {
   const dot = $('browserDot');
   dot.className = 'dot';
@@ -86,9 +98,13 @@ function renderBrowser(browser, novnc) {
   const frame = $('novncFrame');
   const wrap = $('screenWrap');
   if (browser.running) {
-    // 画面走同源 /vnc 反代，HTTPS 下也能直接内嵌，不再有混合内容问题
+    // 画面走同源反代，HTTPS 下也能直接内嵌，不再有混合内容问题
     wrap.hidden = false;
-    if (frame.src !== novnc.direct) frame.src = novnc.direct;
+    const url = vncUrl();
+    if (frame.dataset.url !== url) {
+      frame.dataset.url = url;
+      frame.src = url;
+    }
     $('screenHint').textContent = '画面里可以直接点、输入、扫码；空闲到期会自动关闭。若一直黑屏，点右上「新窗口打开画面」看具体报错。';
   } else {
     wrap.hidden = true;
@@ -102,7 +118,7 @@ function renderApi(data) {
   $('apiCard').innerHTML = `
     <div class="k">调用地址</div><div class="v">${escapeHtml(base)}</div>
     <div class="k">token</div><div class="v">${escapeHtml(data.token)}</div>
-    <div class="k">画面地址</div><div class="v">${escapeHtml(data.novnc.direct)}</div>
+    <div class="k">画面地址</div><div class="v">${escapeHtml(vncUrl())}</div>
     <div class="k">快照</div><div class="v">rev ${data.snapshot.rev} · ${data.snapshot.domains.length} 个域名</div>
     <div class="k">空闲关闭</div><div class="v">${data.idleMinutes} 分钟</div>
     <div class="k">应用版本</div><div class="v">${escapeHtml(data.appVersion)}</div>`;
@@ -270,7 +286,7 @@ $('btnScreenshot').addEventListener('click', async () => {
 
 $('btnOpenWindow').addEventListener('click', () => {
   if (!state) return;
-  window.open(state.novnc.direct, '_blank', 'noopener');
+  window.open(vncUrl(), '_blank', 'noopener');
 });
 
 $('btnLogout').addEventListener('click', async () => {
