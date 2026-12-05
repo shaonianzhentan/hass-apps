@@ -25,8 +25,8 @@ export const ASSISTANT_SITES = {
 
 const BINDING = '__vaultEmit';
 
-// 注入到页面里的脚本：不碰站点的请求与签名，只做"填字 / 点发送 / 读屏幕上的新文字"三件事
-const HOOK = String.raw`(() => {
+// 注入到页面里的脚本：填字 / 点发送，正文以「拦 SSE 增量」为主、DOM 读取兜底
+export const HOOK = String.raw`(() => {
   if (window.__vaultAssistantReady) return;
   window.__vaultAssistantReady = true;
 
@@ -148,6 +148,8 @@ const HOOK = String.raw`(() => {
   const NOISE = ['停止生成', '复制', '重新生成', '分享', '点赞', '点踩', '展开', '收起', '深度思考', '编辑', '删除', '引用'];
   function cleanTail(raw) {
     let text = String(raw || '').trim();
+    // 豆包会在正文末尾附一句「（全文196字）」，不是回答内容
+    text = text.replace(/[（(]全文\s*\d+\s*字[）)]\s*$/, '').trim();
     for (let i = 0; i < 8; i += 1) {
       const before = text;
       for (const word of NOISE) {
@@ -157,6 +159,175 @@ const HOOK = String.raw`(() => {
       if (text === before) break;
     }
     return text;
+  }
+
+  // ---------- 网络层：直接拦 SSE，拿模型输出的逐字增量 ----------
+  // 豆包 /chat/completion 是 text/event-stream，事件里 {"text":"..."} 就是新增的字，
+  // patch_value.content_block[].content.text_block.text 是块内新增的字，end_type>=2 表示这轮说完。
+  // 这样取正文不依赖 DOM 层级，页面改版不影响；DOM 只留作兜底。
+  const stream = { text: '', done: false, events: 0, startedAt: 0, turn: 0, mid: '', userText: '' };
+
+  function resetStream() {
+    stream.text = '';
+    stream.done = false;
+    stream.events = 0;
+    stream.startedAt = 0;
+    stream.mid = '';
+    stream.userText = '';
+    // 代次 +1：之后新建的请求才算这一轮，上一轮迟到的尾巴一律忽略
+    stream.turn += 1;
+  }
+
+  // 从服务端回显的用户消息里取「实际发出去的文本」，用来自查有没有把上一轮的话拼进去
+  function readUserMessage(message) {
+    if (!message || typeof message.content !== 'string') return;
+    try {
+      const blocks = JSON.parse(message.content);
+      for (const block of blocks || []) {
+        const tb = block && block.content && block.content.text_block;
+        if (tb && typeof tb.text === 'string' && tb.text) {
+          stream.userText = tb.text;
+          emit({ type: 'usertext', text: tb.text });
+          return;
+        }
+      }
+    } catch (err) { /* ignore */ }
+  }
+
+  function trace(text, mid) {
+    if (!window.__vaultDebug) return;
+    window.__vaultSse = window.__vaultSse || [];
+    if (window.__vaultSse.length > 2000) return;
+    window.__vaultSse.push({ t: Date.now(), gen: stream.turn, mid: mid || stream.mid, text });
+  }
+
+  function appendChunk(text, gen, mid) {
+    if (!text) return;
+    if (gen !== stream.turn) return; // 上一轮没结束的尾巴，不算这一轮
+    stream.text += text;
+    trace(text, mid);
+    if (active) emit({ type: 'append', text });
+  }
+
+  function blockTexts(list, gen, mid) {
+    for (const block of list || []) {
+      if (!block || block.block_type !== 10000) continue; // 10000=正文，10101=搜索进度这类提示块
+      const tb = block.content && block.content.text_block;
+      if (tb && typeof tb.text === 'string') appendChunk(tb.text, gen, mid);
+    }
+  }
+
+  function handleSseObject(obj, gen) {
+    if (!obj || typeof obj !== 'object' || gen !== stream.turn) return;
+    stream.events += 1;
+    if (obj.message) readUserMessage(obj.message);
+    const mid = typeof obj.message_id === 'string' ? obj.message_id : '';
+    if (mid) stream.mid = mid;
+    if (typeof obj.text === 'string') appendChunk(obj.text, gen, mid || stream.mid);
+    if (obj.content) blockTexts(obj.content.content_block, gen, mid || stream.mid);
+    if (Array.isArray(obj.patch_op)) {
+      for (const op of obj.patch_op) {
+        if (op && op.patch_object === 1 && op.patch_value) blockTexts(op.patch_value.content_block, gen, mid || stream.mid);
+      }
+    }
+    if (obj.end_type !== undefined && Number(obj.end_type) >= 2) {
+      stream.done = true;
+      if (active) finish('stream');
+    }
+  }
+
+  function feedSsePart(part, gen) {
+    for (const line of String(part || '').split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('data:')) continue;
+      const raw = trimmed.slice(5).trim();
+      if (!raw) continue;
+      if (raw === '[DONE]') {
+        if (gen !== stream.turn) continue;
+        stream.done = true;
+        if (active) finish('stream-end');
+        continue;
+      }
+      let obj = null;
+      try { obj = JSON.parse(raw); } catch (err) { continue; }
+      if (gen === stream.turn && !stream.startedAt) stream.startedAt = Date.now();
+      handleSseObject(obj, gen);
+    }
+  }
+
+  async function readSse(body, gen) {
+    let reader = null;
+    try { reader = body.getReader(); } catch (err) { return; }
+    const decoder = new TextDecoder();
+    let buf = '';
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const parts = buf.split('\n\n');
+        buf = parts.pop() || '';
+        for (const part of parts) feedSsePart(part, gen);
+      }
+      if (buf) feedSsePart(buf, gen);
+    } catch (err) { /* 流被中断就算了 */ }
+  }
+
+  const isChatStream = (url, type) => {
+    const contentType = String(type || '').toLowerCase();
+    if (contentType.includes('text/event-stream')) return true;
+    return /\/chat\/completion|\/completion(\?|$)|\/conversation/i.test(String(url || ''));
+  };
+
+  // 只复制（clone）对话流那一条响应，页面自己照常消费，行为不受影响
+  if (!window.__vaultNetHooked && typeof window.fetch === 'function') {
+    window.__vaultNetHooked = true;
+    const origFetch = window.fetch;
+    window.fetch = function (...args) {
+      const request = args[0];
+      const gen = stream.turn; // 请求发起时的代次，回复也算在这一代
+      return origFetch.apply(this, args).then((response) => {
+        try {
+          const url = typeof request === 'string' ? request : (request && request.url) || '';
+          const type = response && response.headers && response.headers.get('content-type');
+          if (response && response.body && typeof response.clone === 'function' && isChatStream(url, type)) {
+            readSse(response.clone().body, gen);
+          }
+        } catch (err) { /* 拦不到就退回 DOM 采集 */ }
+        return response;
+      });
+    };
+  }
+
+  // XHR 版本（站点换实现时兜一层），用 progress 事件增量读 responseText
+  if (!window.__vaultXhrHooked && window.XMLHttpRequest) {
+    window.__vaultXhrHooked = true;
+    const proto = window.XMLHttpRequest.prototype;
+    const origOpen = proto.open;
+    const origSend = proto.send;
+    proto.open = function (method, url, ...rest) {
+      this.__vaultUrl = String(url || '');
+      return origOpen.call(this, method, url, ...rest);
+    };
+    proto.send = function (...args) {
+      try {
+        const gen = stream.turn;
+        this.__vaultGen = gen;
+        this.__vaultConsumed = 0;
+        this.addEventListener('progress', () => {
+          const url = this.__vaultUrl || '';
+          const type = this.getResponseHeader ? this.getResponseHeader('content-type') : '';
+          if (!isChatStream(url, type)) return;
+          const full = String(this.responseText || '');
+          const consumed = this.__vaultConsumed || 0;
+          if (full.length <= consumed) return;
+          const fresh = full.slice(consumed);
+          this.__vaultConsumed = full.length;
+          for (const part of fresh.split('\n\n')) feedSsePart(part, this.__vaultGen);
+        });
+      } catch (err) { /* ignore */ }
+      return origSend.apply(this, args);
+    };
   }
 
   let active = false;
@@ -180,7 +351,10 @@ const HOOK = String.raw`(() => {
     if (!active) return;
     active = false;
     stopPoll();
-    emit({ type: 'done', text: lastReply, reason });
+    const streamText = cleanTail(stream.text);
+    const text = streamText || lastReply;
+    lastReply = text;
+    emit({ type: 'done', text, reason, via: streamText ? 'stream' : 'dom' });
   }
 
   function restartStable() {
@@ -190,8 +364,13 @@ const HOOK = String.raw`(() => {
 
   function poll() {
     if (!active) return;
-    if (Date.now() - startedAt > 60000) {
+    if (Date.now() - startedAt > 90000) {
       finish('timeout');
+      return;
+    }
+    // 网络层已经在吐字：以 SSE 为准，DOM 不再参与，避免两套来源打架
+    if (stream.text) {
+      if (stream.done) finish('stream');
       return;
     }
     const answer = readAnswer(sentText);
@@ -200,7 +379,7 @@ const HOOK = String.raw`(() => {
       // 发出去 6 秒还没有任何正文：告诉 Node 侧，好在失败时报准确的因
       if (!stalledSent && !lastReply && Date.now() - startedAt > 6000) {
         stalledSent = true;
-        emit({ type: 'stalled', bodyChanged: answerBlocks().length > 0, chars: bodyText().length });
+        emit({ type: 'stalled', bodyChanged: answerBlocks().length > 0, chars: bodyText().length, sseEvents: stream.events });
       }
       return;
     }
@@ -210,6 +389,33 @@ const HOOK = String.raw`(() => {
       restartStable();
     }
   }
+
+  // 清空输入框：上一轮发完后这里常常还留一个换行，不清掉下一句就会接在后面变成一条消息
+  window.__vaultClearInput = () => {
+    const input = findInput();
+    if (!input) return { ok: false, error: '页面上没找到输入框' };
+    input.focus();
+    if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
+      const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value');
+      if (desc && desc.set) desc.set.call(input, '');
+      else input.value = '';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    } else {
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(input);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        document.execCommand('delete');
+      } catch (err) { /* ignore */ }
+      if (textOf(input)) {
+        input.textContent = '';
+        input.dispatchEvent(new InputEvent('input', { bubbles: true, data: '', inputType: 'deleteContentBackward' }));
+      }
+    }
+    return { ok: true, text: textOf(input) };
+  };
 
   // options.typed = 由 Node 侧用 CDP 的 Input.insertText 真实敲进去的，页面里就不用再填一遍
   window.__vaultSend = async (text, options) => {
@@ -223,6 +429,11 @@ const HOOK = String.raw`(() => {
     sentText = message;
     input.focus();
     if (!opts.typed) setText(input, message);
+    // 不论谁填的字，发之前核对一遍输入框内容，防止上一轮残留把两条消息拼成一条
+    if (textOf(input) !== message) setText(input, message);
+
+    // 点发送之前把上一轮的流清空，新请求的事件从 0 开始累计
+    resetStream();
 
     // 豆包的发送按钮要等编辑器拿到内容后才会出现/可点，
     // 而且合成 Enter 它不认（实测填字后按回车，字还在框里），所以以点按钮为准，点完用“输入框是否被清空”验证真的发出去了
@@ -259,6 +470,15 @@ const HOOK = String.raw`(() => {
     stopPoll();
     pollTimer = setInterval(poll, 250);
     emit({ type: 'sent', method: method || 'button' });
+    // 点按钮到确认清空之间有几百毫秒，这期间流可能已经吐了字，补发一次
+    if (stream.text) {
+      emit({ type: 'append', text: stream.text });
+      restartStable();
+    }
+    if (stream.done) {
+      finish('stream');
+      return { ok: true, method: method || 'button' };
+    }
     setTimeout(poll, 300);
     return { ok: true, method: method || 'button' };
   };
@@ -284,6 +504,7 @@ const HOOK = String.raw`(() => {
       buttons,
       bodyLen: bodyText().length,
       bodyTail: bodyText().slice(-800),
+      net: { turn: stream.turn, events: stream.events, chars: stream.text.length, done: stream.done },
     };
   };
 
@@ -395,6 +616,13 @@ export class AssistantHub {
   }
 
   handleEvent(session, payload) {
+    // 网络层拦截到的是「一个片段」，直接追加，不用前后缀做差量
+    if (payload.type === 'append' && payload.text) {
+      session.reply = (session.reply || '') + payload.text;
+      session.emitted = session.reply;
+      session.lastActive = Date.now();
+      if (session.onDelta) session.onDelta(payload.text);
+    }
     if (payload.type === 'delta' && payload.text) {
       const previous = session.emitted || '';
       const next = payload.text;
@@ -405,17 +633,24 @@ export class AssistantHub {
       session.lastActive = Date.now();
       if (delta && session.onDelta) session.onDelta(delta);
     }
+    if (payload.type === 'usertext' && payload.text) {
+      session.userText = payload.text;
+    }
     if (payload.type === 'stalled') {
       session.stalled = payload;
     }
     if (payload.type === 'done') {
-      if (payload.text && payload.text !== session.reply) {
-        const previous = session.reply || '';
-        const next = payload.text;
-        const delta = next.startsWith(previous) ? next.slice(previous.length) : next;
-        session.reply = next;
-        if (delta && session.onDelta) session.onDelta(delta);
+      const next = payload.text || session.reply || '';
+      const previous = session.reply || '';
+      let delta = '';
+      if (next !== previous) {
+        if (next.startsWith(previous)) delta = next.slice(previous.length);
+        // 只是把尾部噪声（如「（全文196字）」）裁掉时，不再补发
+        else if (!previous.startsWith(next)) delta = next;
       }
+      session.reply = next;
+      session.emitted = next;
+      if (delta && session.onDelta) session.onDelta(delta);
       const done = session.done;
       session.done = null;
       if (done) done(session.reply || '');
@@ -479,6 +714,7 @@ export class AssistantHub {
     session.reply = '';
     session.onDelta = onDelta;
     session.stalled = null;
+    session.userText = null;
 
     // 先挂好"等回复"的回调，再发送，避免回复太快把 done 事件漏掉
     if (session.done) throw new Error('上一轮还没结束，等它回答完再发');
@@ -495,6 +731,17 @@ export class AssistantHub {
 
     // 先把字用 CDP 的 Input.insertText 真实敲进输入框（页面里 execCommand 填的字编辑器可能不认），
     // 再让页面脚本点发送；敲不进去就退回页面内自己填
+    // 敲之前先把输入框清干净（页面常常留一个换行），否则这一轮的话会接在残留后面变成一条拼接消息
+    try {
+      await cdp.evaluateIn(
+        session.targetId,
+        '(window.__vaultClearInput ? window.__vaultClearInput() : null)',
+        5000,
+      );
+    } catch (err) {
+      this.log(`[assistant] 清空输入框失败（继续尝试）：${err.message}`);
+    }
+
     let typed = true;
     try {
       await cdp.typeIntoInput(session.targetId, message, 5000);
@@ -516,13 +763,29 @@ export class AssistantHub {
 
     try {
       const reply = await replyPromise;
+      // 用服务端回显的提问核对：如果实际发出去的文本比预期多了前缀，说明输入框有残留，这一轮回答是不能用的
+      if (session.userText) {
+        const norm = (value) => String(value).replace(/\s+/g, '');
+        const actual = norm(session.userText);
+        const expect = norm(message);
+        if (actual !== expect) {
+          if (actual.endsWith(expect)) {
+            throw new Error(`发出去的消息前面粘了上一轮的内容（实际：${String(session.userText).slice(0, 60)}…）`);
+          }
+          this.log(`[assistant] 服务端记录的提问与预期不同：${String(session.userText).slice(0, 60)}`);
+        }
+      }
       if (!reply) {
         const stalled = session.stalled;
         let hint = `（等了 ${timeout} 毫秒没有新增文字）`;
         if (stalled) {
-          hint = stalled.bodyChanged
-            ? '（消息看起来发出去了，但没采集到回复，可能是页面结构变了）'
-            : '（发送后页面没有任何变化，消息大概率没发出去，或被风控拦住了）';
+          if (Number(stalled.sseEvents || 0) === 0) {
+            hint = '（一个 /chat/completion 流都没拦到，可能站点换了接口，或者消息没真的发出去）';
+          } else {
+            hint = stalled.bodyChanged
+              ? '（拦到了对话流，但里面没有正文，可能模型换了返回结构）'
+              : '（消息看起来发出去了，但没拿到正文，可能是页面结构变了）';
+          }
         }
         throw new Error(`没采集到回复内容${hint}`);
       }

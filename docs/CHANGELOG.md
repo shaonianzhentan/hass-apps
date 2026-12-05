@@ -1,5 +1,21 @@
 # 变更记录
 
+## 2026-12-06 00:35 browser-vault 0.5.6：采集改成拦 SSE（不再抓 DOM）
+- 原因：0.5.5 虽然跑通了，但正文是从 `[class*="md-box-root"]` 读出来的，豆包一改版就失效。改为在页面里只给对话那一条响应套 `fetch`/`XHR` 的克隆，直接解析 `/chat/completion` 的 `text/event-stream`：`{"text":"..."}` 是逐字增量，`patch_value.content_block[].content.text_block.text` 是块内增量，`end_type>=2` 表示这轮说完。DOM 读取保留为兜底（拦不到流时用）。
+- 改动：
+  - `app/lib/assistant.js` 注入脚本新增网络层：`readSse()/feedSsePart()/handleSseObject()` 解析流；`appendChunk()` 直接把片段以 `{type:'append'}` 推给 Node（Node 侧追加，不再用前后缀做差量）；`__vaultProbe()` 带出 `net:{turn,events,chars,done}`。
+  - 按「代次」隔离：每次发送前 `resetStream()` 让 `stream.turn += 1`；请求发起时记下代次，上一轮没结束的迟到片段和 `end_type` 一律丢弃，避免两轮的正文串在一起。
+  - `__vaultClearInput()` + 发送前核对：豆包发完一轮输入框常残留一个换行，不清理会把两句拼成一条消息；现在发前清空、并核对输入框内容等于要发的话。
+  - `readUserMessage()`：从服务端回显的提问（`message.content`）取「实际发出去的文本」，回传 `{type:'usertext'}`；`chat()` 发现实际文本比预期多了前缀就报错，不把错误答案当成功返回。
+  - 错误提示细化：一个流都没拦到 → 「站点换了接口/消息没发出去」；拦到了但没有正文 → 「模型返回结构变了」。
+  - 正文末尾「（全文196字）」在 `cleanTail` 里去掉。
+  - 版本 0.5.5 → 0.5.6。
+- 验证（真实登录态，Chrome 158 可见窗口 + CDP，笔记本本机）：
+  - 单轮：问「用三句话讲讲苏州园林的特点」，收到 12 个 append 片段（首片在发送后约 5.1 秒，模型先搜索再吐字），`done` 为 47 字三段，与页面正文一致。
+  - 连续两轮：苏州园林（15 片，74 字）→ 杭州西湖（16 片，83 字），服务端回显提问与发送内容逐字一致，两轮正文无互相污染。
+  - 对照结论：`Network.getResponseBody` 在流没结束时取不到（`No data found`），流结束后能取到完整 10475 字——所以只能走页面内克隆，不能靠 CDP 事后取 body。
+- 备份：0.5.5 见提交 `7085f23`。
+
 ## 2026-12-05 19:40 browser-vault 0.5.5：登录态真机跑通，采集改读消息正文块（这才是“没采集到回复”的真因）
 - 原因：在用户的真实登录态页面上（Chrome 158 可见窗口 + CDP，笔记本本机）实测，发送其实一直是好的，问题全在采集。`document.body.innerText` 里，左侧会话列表在发消息后会插入新条目，整个前缀直接变了；用前后缀差量切出来的“新增文字”只剩底栏那几行（实测只有 35 字：`生成 PPT 生成 帮我写作 音乐生成 图片生成 更多技能 快速`），所以永远报「没采集到回复内容」。同时顺带确认：页面里 `execCommand` 填的字，豆包的自绘 contenteditable 编辑器不一定认，用 CDP 的 `Input.insertText` 敲进去才稳。
 - 改动：
