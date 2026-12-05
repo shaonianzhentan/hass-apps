@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-05 18:20 browser-vault 0.5.0：给语音小助手当网页对话后端（豆包 / 元宝）
+- 原因：官方 API 收费，网页版免费；语音小助手的「聊天引擎」需要一个能复用网页登录态、按对话开标签页的后端。
+- 改动：新增 `app/lib/assistant.js`——一个 `conversation_id` 对应一个标签页、新对话新开页、空闲 8 分钟回收；页面注入脚本负责填字、点发送、读屏幕新增文字，通过 `Runtime.addBinding` 回传；不碰站点请求与签名。`app/lib/cdp.js` 补 CDP 事件监听与多标签页（`createTarget/closeTarget/connectTarget/evaluateIn`）。`app/server.js` 新增 `/api/assistant/session`（POST 开页 / DELETE 关页）、`/api/assistant/chat`、`/api/assistant/probe`、`/api/assistant/sessions`，并在停止时清理标签页。`app/lib/cookies.js` 补豆包（`sessionid` 系）与元宝（`hy_user` 系）登录标记，`/api/check` 据此给出登录结论。`config.yaml` 新增 `assistant_idle_minutes`（默认 8）。版本 0.4.6 → 0.5.0。
+- 验证：本机用 node 动态导入 `cdp.js` / `assistant.js` 通过，导出项完整；Windows 上无 Chromium 环境，页面填字与采集未在容器内实测，需用 `/api/assistant/probe?site=doubao` 复核输入框与发送按钮。
+- 备份：0.4.6 见提交 `4792eb5`。
+
 ## 2026-12-05 15:45 browser-vault 0.4.6：再挖三个隐患（登录页路径、Core API 权限、noVNC 目录自检）
 - 登录页路径：登录页会被服务端在任意路径下直接吐出（比如未登录时访问 `/…/vnc/vnc.html`），之前按「去掉最后一段文件名」算前缀，会把 `/vnc` 也当成前缀，登录请求打到 `…/vnc/api/login`。改成只认 `/api/hassio_ingress/<token>` 这一段，页面路径再怪也算得对；`app/public/app.js` 与 `login.html` 同规则。
 - Core API 权限：`config.yaml` 之前没有 `homeassistant_api: true`，`push.js` 用 `SUPERVISOR_TOKEN` 调 `/core/api/webhook/...` 会被 401，media_hub 的登录态推送实际到不了。已补上该权限。

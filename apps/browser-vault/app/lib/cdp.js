@@ -10,12 +10,24 @@ async function endpoint(pathname, timeout = 3000) {
   return response.json();
 }
 
-class Client {
+export class Client {
   constructor(url) {
     this.url = url;
     this.socket = null;
     this.seq = 0;
     this.pending = new Map();
+    this.handlers = new Map();
+  }
+
+  /** 监听 CDP 事件，例如 Runtime.bindingCalled */
+  on(method, fn) {
+    const list = this.handlers.get(method) || [];
+    list.push(fn);
+    this.handlers.set(method, list);
+    return () => {
+      const current = this.handlers.get(method) || [];
+      this.handlers.set(method, current.filter((item) => item !== fn));
+    };
   }
 
   connect() {
@@ -31,12 +43,24 @@ class Client {
         } catch {
           return;
         }
-        const item = this.pending.get(msg.id);
-        if (!item) return;
-        this.pending.delete(msg.id);
-        clearTimeout(item.timer);
-        if (msg.error) item.reject(new Error(msg.error.message || 'CDP error'));
-        else item.resolve(msg.result);
+        const item = msg.id ? this.pending.get(msg.id) : null;
+        if (item) {
+          this.pending.delete(msg.id);
+          clearTimeout(item.timer);
+          if (msg.error) item.reject(new Error(msg.error.message || 'CDP error'));
+          else item.resolve(msg.result);
+          return;
+        }
+        if (msg.method) {
+          const list = this.handlers.get(msg.method) || [];
+          for (const fn of list) {
+            try {
+              fn(msg.params || {});
+            } catch {
+              /* 事件回调异常不影响连接 */
+            }
+          }
+        }
       });
       socket.on('close', () => {
         for (const [, item] of this.pending) {
@@ -153,5 +177,52 @@ export async function browserAlive() {
     return !!(info && info.webSocketDebuggerUrl);
   } catch {
     return false;
+  }
+}
+
+/** 列出所有标签页 */
+export async function listTargets() {
+  return endpoint('json/list');
+}
+
+/** 新开一个标签页 */
+export async function createTarget(url = 'about:blank') {
+  return withClient('json/version', (client) => client.send('Target.createTarget', { url }));
+}
+
+/** 关掉指定标签页 */
+export async function closeTarget(targetId) {
+  try {
+    return await withClient('json/version', (client) => client.send('Target.closeTarget', { targetId }));
+  } catch {
+    return null;
+  }
+}
+
+/** 按 targetId 连一个长期保持的页面会话，用来接 CDP 事件（绑定回调、页面加载等） */
+export async function connectTarget(targetId) {
+  const targets = await endpoint('json/list');
+  const target = targets.find((item) => item.id === targetId && item.webSocketDebuggerUrl);
+  if (!target) throw new Error('标签页不存在或已关闭');
+  const client = new Client(target.webSocketDebuggerUrl);
+  await client.connect();
+  return { client, target };
+}
+
+/** 在指定标签页里执行一段表达式，返回值取 value */
+export async function evaluateIn(targetId, expression, timeout = 8000) {
+  const { client } = await connectTarget(targetId);
+  try {
+    const result = await client.send(
+      'Runtime.evaluate',
+      { expression, returnByValue: true, awaitPromise: true },
+      timeout,
+    );
+    if (result.exceptionDetails) {
+      throw new Error(result.exceptionDetails.text || '页面脚本执行失败');
+    }
+    return result.result?.value;
+  } finally {
+    client.close();
   }
 }

@@ -1,0 +1,424 @@
+/**
+ * 网页助手：把浏览器里的豆包/元宝当成一个"对话引擎"。
+ * - 一个会话（HA 的 conversation_id）对应一个标签页，不保留历史
+ * - 新对话开新页，空闲 N 分钟自动关页
+ * - 页面内注入脚本：负责填字、点发送、把回复增量通过 CDP 绑定回传给 Node
+ */
+import crypto from 'node:crypto';
+
+import * as cdp from './cdp.js';
+
+export const ASSISTANT_SITES = {
+  doubao: {
+    site: 'doubao',
+    name: '豆包',
+    domain: 'doubao.com',
+    chatUrl: 'https://www.doubao.com/chat/',
+  },
+  yuanbao: {
+    site: 'yuanbao',
+    name: '元宝',
+    domain: 'yuanbao.tencent.com',
+    chatUrl: 'https://yuanbao.tencent.com/chat/',
+  },
+};
+
+const BINDING = '__vaultEmit';
+
+// 注入到页面里的脚本：不碰站点的请求与签名，只做"填字 / 点发送 / 读屏幕上的新文字"三件事
+const HOOK = String.raw`(() => {
+  if (window.__vaultAssistantReady) return;
+  window.__vaultAssistantReady = true;
+
+  const emit = (payload) => {
+    try {
+      if (window.__vaultEmit) window.__vaultEmit(JSON.stringify(payload));
+    } catch (err) { /* 绑定断了就算了 */ }
+  };
+  const visible = (el) => {
+    if (!el) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const textOf = (el) => String((el && (el.innerText || el.textContent)) || '').trim();
+  const bodyText = () => String(document.body ? document.body.innerText : '').replace(/\u00a0/g, ' ');
+
+  function findInput() {
+    const list = [
+      ...document.querySelectorAll('div[contenteditable="true"]'),
+      ...document.querySelectorAll('textarea'),
+    ].filter(visible);
+    return list.sort((a, b) => b.getBoundingClientRect().bottom - a.getBoundingClientRect().bottom)[0] || null;
+  }
+
+  function setText(el, text) {
+    el.focus();
+    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+      const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
+      if (desc && desc.set) desc.set.call(el, text);
+      else el.value = text;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return 'value';
+    }
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.execCommand('insertText', false, text);
+    } catch (err) { /* 老页面可能不支持 */ }
+    if (textOf(el) !== text) {
+      el.textContent = text;
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }));
+    }
+    return 'editable';
+  }
+
+  function pressEnter(el) {
+    for (const type of ['keydown', 'keypress', 'keyup']) {
+      el.dispatchEvent(new KeyboardEvent(type, {
+        key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true,
+      }));
+    }
+  }
+
+  function clickSend(input) {
+    const buttons = [...document.querySelectorAll('button, [role="button"]')].filter(visible);
+    const hit = buttons.find((btn) => {
+      const label = btn.getAttribute('aria-label') || '';
+      const title = btn.getAttribute('title') || '';
+      return /发送|send|提交/i.test(label + title + textOf(btn));
+    });
+    if (hit && !hit.disabled) {
+      hit.click();
+      return 'button';
+    }
+    if (input) {
+      pressEnter(input);
+      return 'enter';
+    }
+    return '';
+  }
+
+  function commonPrefix(a, b) {
+    const max = Math.min(a.length, b.length);
+    let i = 0;
+    while (i < max && a[i] === b[i]) i += 1;
+    return i;
+  }
+
+  const NOISE = ['停止生成', '复制', '重新生成', '分享', '点赞', '点踩', '展开', '收起', '深度思考', '编辑', '删除', '引用'];
+  function cleanTail(raw) {
+    let text = String(raw || '').trim();
+    for (let i = 0; i < 8; i += 1) {
+      const before = text;
+      for (const word of NOISE) {
+        if (text.endsWith(word)) text = text.slice(0, -word.length).trim();
+        if (text.startsWith(word) && text.length > word.length) text = text.slice(word.length).trim();
+      }
+      if (text === before) break;
+    }
+    return text;
+  }
+
+  let active = false;
+  let sentText = '';
+  let baseText = '';
+  let lastReply = '';
+  let pollTimer = null;
+  let stableTimer = null;
+  let startedAt = 0;
+
+  function stopPoll() {
+    if (pollTimer) clearInterval(pollTimer);
+    if (stableTimer) clearTimeout(stableTimer);
+    pollTimer = null;
+    stableTimer = null;
+  }
+
+  function finish(reason) {
+    if (!active) return;
+    active = false;
+    stopPoll();
+    emit({ type: 'done', text: lastReply, reason });
+  }
+
+  function restartStable() {
+    if (stableTimer) clearTimeout(stableTimer);
+    stableTimer = setTimeout(() => finish('stable'), 1300);
+  }
+
+  function poll() {
+    if (!active) return;
+    if (Date.now() - startedAt > 60000) {
+      finish('timeout');
+      return;
+    }
+    const current = bodyText();
+    const cut = commonPrefix(baseText, current);
+    let tail = current.slice(cut);
+    if (sentText && tail.indexOf(sentText) === 0) tail = tail.slice(sentText.length);
+    tail = cleanTail(tail);
+    if (!tail) return;
+    if (tail !== lastReply) {
+      lastReply = tail;
+      emit({ type: 'delta', text: tail });
+      restartStable();
+    }
+  }
+
+  window.__vaultSend = (text) => {
+    const input = findInput();
+    if (!input) return { ok: false, error: '页面上没找到输入框' };
+    baseText = bodyText();
+    sentText = String(text || '').trim();
+    setText(input, sentText);
+    const method = clickSend(input);
+    if (!method) return { ok: false, error: '没找到发送按钮，按回车也没发出去' };
+    active = true;
+    lastReply = '';
+    startedAt = Date.now();
+    stopPoll();
+    pollTimer = setInterval(poll, 250);
+    emit({ type: 'sent', method });
+    setTimeout(poll, 300);
+    return { ok: true, method };
+  };
+
+  window.__vaultProbe = () => {
+    const input = findInput();
+    const buttons = [...document.querySelectorAll('button, [role="button"]')]
+      .filter(visible)
+      .map((btn) => ({
+        text: textOf(btn).slice(0, 40),
+        aria: btn.getAttribute('aria-label') || '',
+        disabled: Boolean(btn.disabled),
+      }))
+      .slice(-30);
+    return {
+      url: location.href,
+      title: document.title,
+      input: input ? { tag: input.tagName, editable: input.getAttribute('contenteditable') } : null,
+      buttons,
+      bodyTail: bodyText().slice(-800),
+    };
+  };
+
+  let announced = false;
+  const readyTimer = setInterval(() => {
+    if (announced) return;
+    if (findInput()) {
+      announced = true;
+      clearInterval(readyTimer);
+      emit({ type: 'ready', url: location.href });
+    }
+  }, 500);
+  if (readyTimer.unref) readyTimer.unref();
+})();`;
+
+export class AssistantHub {
+  constructor({ manager, idleMinutes = 8, log = () => {} } = {}) {
+    this.manager = manager;
+    this.idleMinutes = idleMinutes;
+    this.log = log;
+    this.sessions = new Map();
+    this.sweeper = setInterval(() => this.reap(), 60 * 1000);
+    if (this.sweeper.unref) this.sweeper.unref();
+  }
+
+  siteOf(name) {
+    const site = ASSISTANT_SITES[String(name || 'doubao').toLowerCase()];
+    if (!site) throw new Error(`不支持的网页助手：${name}`);
+    return site;
+  }
+
+  list() {
+    return [...this.sessions.values()].map((session) => ({
+      id: session.id,
+      key: session.key,
+      site: session.site.site,
+      target_id: session.targetId,
+      turn: session.turn,
+      idle_seconds: Math.floor((Date.now() - session.lastActive) / 1000),
+      last_reply_chars: (session.reply || '').length,
+    }));
+  }
+
+  async alive(session) {
+    try {
+      const targets = await cdp.listTargets();
+      return targets.some((item) => item.id === session.targetId);
+    } catch {
+      return false;
+    }
+  }
+
+  async open({ site: siteName, conversationId }) {
+    const site = this.siteOf(siteName);
+    const key = `${site.site}:${conversationId || 'default'}`;
+    const existing = this.sessions.get(key);
+    if (existing) {
+      if (await this.alive(existing)) {
+        existing.lastActive = Date.now();
+        return existing;
+      }
+      await this.close(existing.id);
+    }
+
+    if (!this.manager.running) {
+      const started = await this.manager.start(site.chatUrl);
+      if (!started.ok && !started.already) throw new Error(started.error || '浏览器启动失败');
+    }
+    this.manager.touch();
+
+    const created = await cdp.createTarget(site.chatUrl);
+    if (!created.targetId) throw new Error('新建标签页失败');
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    const { client } = await cdp.connectTarget(created.targetId);
+    const session = {
+      id: crypto.randomUUID(),
+      key,
+      site,
+      targetId: created.targetId,
+      client,
+      lastActive: Date.now(),
+      turn: 0,
+      reply: '',
+      done: null,
+    };
+
+    client.on('Runtime.bindingCalled', (params) => {
+      if (params.name !== BINDING) return;
+      let payload = {};
+      try {
+        payload = JSON.parse(params.payload || '{}');
+      } catch {
+        return;
+      }
+      this.handleEvent(session, payload);
+    });
+
+    await client.send('Runtime.enable');
+    await client.send('Page.enable');
+    await client.send('Runtime.addBinding', { name: BINDING });
+    await client.send('Page.addScriptToEvaluateOnNewDocument', { source: HOOK });
+    await client.send('Page.navigate', { url: site.chatUrl });
+    await this.waitReady(session);
+
+    this.sessions.set(key, session);
+    this.log(`[assistant] 新标签页 ${site.name} key=${key}`);
+    return session;
+  }
+
+  handleEvent(session, payload) {
+    if (payload.type === 'delta' && payload.text) {
+      session.reply = payload.text;
+      session.lastActive = Date.now();
+    }
+    if (payload.type === 'done') {
+      if (payload.text) session.reply = payload.text;
+      const done = session.done;
+      session.done = null;
+      if (done) done(session.reply || '');
+    }
+  }
+
+  async waitReady(session, timeout = 20000) {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+      try {
+        const ok = await cdp.evaluateIn(
+          session.targetId,
+          'Boolean(window.__vaultProbe && window.__vaultProbe().input)',
+          3000,
+        );
+        if (ok) {
+          this.log(`[assistant] 页面就绪 ${session.site.name}`);
+          return true;
+        }
+      } catch {
+        /* 页面还在加载 */
+      }
+      await new Promise((resolve) => setTimeout(resolve, 600));
+    }
+    throw new Error(`${session.site.name} 页面没准备好（没找到输入框），可能是没登录或页面改版`);
+  }
+
+  async chat({ site, conversationId, text, prompt, timeout = 45000 }) {
+    const session = await this.open({ site, conversationId });
+    session.lastActive = Date.now();
+    this.manager.touch();
+
+    const message = session.turn === 0 && prompt ? `${prompt}\n\n用户说：${text}` : text;
+    session.turn += 1;
+
+    // 先挂好"等回复"的回调，再发送，避免回复太快把 done 事件漏掉
+    if (session.done) throw new Error('上一轮还没结束，等它回答完再发');
+    const replyPromise = new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        session.done = null;
+        resolve(session.reply || '');
+      }, timeout);
+      session.done = (value) => {
+        clearTimeout(timer);
+        resolve(value || '');
+      };
+    });
+
+    const sent = await cdp.evaluateIn(
+      session.targetId,
+      `window.__vaultSend ? window.__vaultSend(${JSON.stringify(message)}) : {ok:false,error:'页面脚本没注入'}`,
+      4000,
+    );
+    if (!sent || sent.ok !== true) {
+      if (session.done) session.done('');
+      throw new Error((sent && sent.error) || '发送失败');
+    }
+
+    const reply = await replyPromise;
+    if (!reply) throw new Error('没采集到回复内容');
+    return { reply, session: session.id, site: session.site.site };
+  }
+
+  async probe(siteName) {
+    const session = await this.open({ site: siteName, conversationId: `probe-${Date.now()}` });
+    const detail = await cdp.evaluateIn(session.targetId, 'window.__vaultProbe()', 5000);
+    await this.close(session.id);
+    return detail;
+  }
+
+  async close(id) {
+    for (const [key, session] of this.sessions) {
+      if (session.id !== id) continue;
+      this.sessions.delete(key);
+      try {
+        session.client.close();
+      } catch {
+        /* ignore */
+      }
+      await cdp.closeTarget(session.targetId);
+      this.log(`[assistant] 关闭标签页 ${session.site.name}`);
+      return true;
+    }
+    return false;
+  }
+
+  reap() {
+    const limit = this.idleMinutes * 60 * 1000;
+    for (const session of this.sessions.values()) {
+      if (session.done) continue;
+      if (Date.now() - session.lastActive < limit) continue;
+      this.close(session.id).catch(() => {});
+      this.log(`[assistant] 空闲 ${this.idleMinutes} 分钟，回收标签页`);
+    }
+  }
+
+  async shutdown() {
+    if (this.sweeper) clearInterval(this.sweeper);
+    for (const session of [...this.sessions.values()]) {
+      await this.close(session.id).catch(() => {});
+    }
+  }
+}

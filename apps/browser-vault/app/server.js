@@ -8,6 +8,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 
 import * as store from './lib/store.js';
 import { BrowserManager } from './lib/browser.js';
+import { AssistantHub } from './lib/assistant.js';
 import { normalizeDomain, describeDomain, defaultLoginUrl, looksLikeUrl } from './lib/cookies.js';
 import { pushPayload } from './lib/push.js';
 import { screenshot, currentUrl } from './lib/cdp.js';
@@ -59,6 +60,10 @@ const manager = new BrowserManager({
   height: Number(OPTS.display_height || process.env.SCREEN_HEIGHT || 800),
   log,
 });
+
+// 网页助手（豆包/元宝）：一个对话一个标签页，空闲单独回收，跟画面空闲互不影响
+const assistantIdle = Number(OPTS.assistant_idle_minutes || process.env.ASSISTANT_IDLE_MINUTES || 8) || 8;
+const assistant = new AssistantHub({ manager, idleMinutes: assistantIdle, log });
 
 /* -------------------------------- 登录鉴权 ------------------------------- */
 
@@ -238,6 +243,7 @@ function state(req) {
     snapshot: { rev: snapshot.rev || 0, updatedAt: snapshot.updatedAt || 0, domains: Object.keys(snapshot.domains || {}) },
     hooks: store.hooks().ids,
     idleMinutes,
+    assistant: { idleMinutes: assistantIdle, sessions: assistant.list() },
     host: os.hostname(),
   };
 }
@@ -491,6 +497,55 @@ async function handleApi(req, res, segments) {
     }
   }
 
+  if (resource === 'assistant') {
+    if (id === 'sessions' && method === 'GET') {
+      return json(res, 200, { ok: true, idleMinutes: assistantIdle, sessions: assistant.list() });
+    }
+    if (id === 'session' && method === 'POST') {
+      const body = await readBody(req);
+      try {
+        const session = await assistant.open({
+          site: String(body.site || 'doubao'),
+          conversationId: String(body.conversation_id || body.conversationId || 'default'),
+        });
+        return json(res, 200, { ok: true, session: session.id, target_id: session.targetId, site: session.site.site });
+      } catch (err) {
+        log(`[assistant] 开会话失败：${err.message}`);
+        return json(res, 502, { ok: false, error: err.message });
+      }
+    }
+    if (id === 'session' && method === 'DELETE' && segments[3]) {
+      const closed = await assistant.close(decodeURIComponent(segments[3]));
+      return json(res, closed ? 200 : 404, { ok: closed });
+    }
+    if (id === 'chat' && method === 'POST') {
+      const body = await readBody(req);
+      const text = String(body.text || '').trim();
+      if (!text) return json(res, 400, { ok: false, error: 'text 必填' });
+      try {
+        const result = await assistant.chat({
+          site: String(body.site || 'doubao'),
+          conversationId: String(body.conversation_id || body.conversationId || 'default'),
+          text,
+          prompt: String(body.prompt || ''),
+          timeout: Number(body.timeout || 45000),
+        });
+        return json(res, 200, { ok: true, ...result });
+      } catch (err) {
+        log(`[assistant] 对话失败：${err.message}`);
+        return json(res, 502, { ok: false, error: err.message });
+      }
+    }
+    if (id === 'probe' && method === 'GET') {
+      try {
+        const detail = await assistant.probe(String(query.get('site') || 'doubao'));
+        return json(res, 200, { ok: true, detail });
+      } catch (err) {
+        return json(res, 502, { ok: false, error: err.message });
+      }
+    }
+  }
+
   return json(res, 404, { ok: false, error: '接口不存在' });
 }
 
@@ -687,6 +742,7 @@ server.on('upgrade', (req, socket, head) => {
 
 async function shutdown(signal) {
   log(`[app] 收到 ${signal}，保存登录态并退出`);
+  await assistant.shutdown().catch(() => {});
   await manager.stop(signal).catch(() => {});
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 6000);

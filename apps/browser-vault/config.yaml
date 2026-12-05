@@ -1,7 +1,7 @@
 name: 浏览器凭据库
-version: "0.4.6"
+version: "0.5.0"
 slug: "browser_vault"
-description: 一份共享浏览器：按需启动、扫码登录、对外按域名提供 cookie
+description: 一份共享浏览器：按需启动、扫码登录、对外按域名提供 cookie，并可作为网页助手（豆包/元宝）的对话后端
 url: https://github.com/shaonianzhentan/hass-apps/tree/main/apps/browser-vault
 arch:
   - amd64
@@ -18,12 +18,14 @@ panel_title: 浏览器凭据库
 watchdog: "tcp://[HOST]:[PORT:8765]"
 options:
   idle_timeout: 15
+  assistant_idle_minutes: 8
   display_width: 1280
   display_height: 800
   auth_user: admin
   auth_pass: ""
 schema:
   idle_timeout: int(1,240)
+  assistant_idle_minutes: int(1,120)
   display_width: int(800,2560)
   display_height: int(600,1600)
   auth_user: str

@@ -11,6 +11,17 @@ const RECIPES = [
   { suffix: 'ximalaya.com', markers: ['1&_token', '1%26_token', 'token'], loginUrl: 'https://www.ximalaya.com/' },
   { suffix: 'bilibili.com', markers: ['SESSDATA'], loginUrl: 'https://passport.bilibili.com/login' },
   { suffix: 'weixin.qq.com', markers: ['wwrtx.sid', 'wwrtx.vid'], loginUrl: 'https://work.weixin.qq.com/' },
+  // 网页版助手的登录态：命中任一标记即视为已登录
+  {
+    suffix: 'doubao.com',
+    markers: ['sessionid', 'sessionid_ss', 'sid_tt', 'uid_tt', 'uid_tt_ss'],
+    loginUrl: 'https://www.doubao.com/chat/',
+  },
+  {
+    suffix: 'yuanbao.tencent.com',
+    markers: ['hy_user', 'hy_token', 'hy_source', 'uin', 'skey'],
+    loginUrl: 'https://yuanbao.tencent.com/chat/',
+  },
 ];
 
 export function normalizeDomain(input) {
