@@ -1,5 +1,11 @@
 # 变更记录
 
+## 2026-12-05 12:40 browser-vault 0.4.1：修「登录后看不到画面」
+- 原因：0.4.0 里 HTTPS 访问时面板主动隐藏了画面框（还按旧的跨域 http 画面写的判断），实际画面已走同源 `/vnc` 反代，不该再隐藏；另外 noVNC 的 `path` 参数带了前导斜杠，会拼出 `//vnc/websocket`，WebSocket 路由匹配不上，导致画面一直黑着。
+- 改动：`app/public/app.js` 去掉 HTTPS 分支，浏览器运行就显示画面框；`app/server.js` 画面地址的 `path` 改为 `vnc/websocket`（ingress 下为 `api/hassio_ingress/<tok>/vnc/websocket`，同样无前导斜杠）；新增 `normalizePath()` 收敛重复斜杠与 ingress 前缀，HTTP 与 WebSocket 反代都走它，`/websockify` 也接受；反代失败、WS 未登录、浏览器未运行都写面板日志。
+- 验证：本机 8802 端口（stub noVNC 上游）——登录 200；`/vnc/vnc.html` 与 `/api/hassio_ingress/TOK/vnc/vnc.html` 均 200；`/vnc/websocket` 与 `//vnc/websocket`、`//api/hassio_ingress/TOK/vnc/websocket` 三种写法都能收到回显；`/api/state` 返回 `path=vnc%2Fwebsocket`。
+- 备份：0.4.0 见提交 `c9c5daa`。
+
 ## 2026-12-05 11:10 browser-vault 0.4.0：面板加账号密码登录，画面收进反代
 - 原因：取消鉴权后端口完全敞开，需要「进入要输账号密码」，并要求账号密码在加载项「配置」页维护。
 - 改动：`config.yaml` 新增 options `auth_user`（默认 admin）/ `auth_pass`（password 类型）+ schema；`app/server.js` 读 `/data/options.json`（顺带让 idle_timeout / 分辨率真正生效）、会话鉴权（`vault_session` cookie，7 天，HttpOnly、存 `/data/sessions.json`）、`POST /api/login`、`POST /api/logout`、`GET /api/session`、登录失败 5 次锁 5 分钟、常数时间比较；`/vnc/*` 走 8765 反代（HTTP + WebSocket），8766 只听 127.0.0.1，不再对外；未登录访问任何页面都回登录页；`127.0.0.1` 同机调用免登录，媒体中心无需改动。

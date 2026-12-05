@@ -191,6 +191,15 @@ function ingressPrefix(req) {
   return match ? match[0] : '';
 }
 
+// 统一吃掉重复斜杠与 ingress 前缀；noVNC 拼 ws 地址时可能产生 //vnc/websocket
+function normalizePath(raw) {
+  let url = String(raw || '/').split('?')[0];
+  url = url.replace(/\/{2,}/g, '/');
+  url = url.replace(/^\/(?:api\/)?hassio_ingress\/[^/]+/, '');
+  if (!url.startsWith('/')) url = `/${url}`;
+  return url;
+}
+
 function siteState(site) {
   const domain = normalizeDomain(site.domain);
   const cached = manager.cached(domain);
@@ -217,7 +226,12 @@ function state(req) {
     ports: { api: PORT, vnc: VNC_PORT },
     novnc: {
       // 画面通过面板自己的 /vnc 反代走，带登录态，端口 8766 不再对外暴露
-      direct: `${ingressPrefix(req)}/vnc/vnc.html?autoconnect=1&resize=scale&path=${encodeURIComponent(`${ingressPrefix(req)}/vnc/websocket`)}`,
+      // path 不带前导斜杠，避免 noVNC 拼出 //vnc/websocket
+      direct: (() => {
+        const prefix = ingressPrefix(req);
+        const wsPath = `${prefix ? `${prefix.replace(/^\//, '')}/` : ''}vnc/websocket`;
+        return `${prefix}/vnc/vnc.html?autoconnect=1&resize=scale&path=${encodeURIComponent(wsPath)}`;
+      })(),
     },
     token: store.token(),
     snapshot: { rev: snapshot.rev || 0, updatedAt: snapshot.updatedAt || 0, domains: Object.keys(snapshot.domains || {}) },
@@ -529,7 +543,8 @@ function proxyVnc(req, res, url) {
       reply.pipe(res);
     },
   );
-  upstream.on('error', () => {
+  upstream.on('error', (err) => {
+    log(`[vnc] 页面反代失败：${err.message}`);
     if (!res.headersSent) json(res, 502, { ok: false, error: '画面服务不可用' });
   });
   req.pipe(upstream);
@@ -540,9 +555,7 @@ function proxyVnc(req, res, url) {
 const server = http.createServer(async (req, res) => {
   const original = req.url || '/';
   const viaIngress = /^\/(?:api\/)?hassio_ingress\/[^/]+/.test(original);
-  let url = original.split('?')[0];
-  url = url.replace(/^\/(?:api\/)?hassio_ingress\/[^/]+/, '');
-  if (!url.startsWith('/')) url = `/${url}`;
+  const url = normalizePath(original);
 
   try {
     if (url.startsWith('/api/')) {
@@ -585,18 +598,20 @@ const vncWss = new WebSocketServer({
 });
 
 server.on('upgrade', (req, socket, head) => {
-  let url = String(req.url || '/').split('?')[0];
-  url = url.replace(/^\/(?:api\/)?hassio_ingress\/[^/]+/, '');
-  if (!url.startsWith('/vnc/')) {
+  let url = normalizePath(req.url);
+  if (!url.startsWith('/vnc/') && url !== '/websockify' && url !== '/vnc') {
+    log(`[vnc] 拒绝未知 WebSocket 路径 ${String(req.url || '')}`);
     socket.destroy();
     return;
   }
   if (!loggedIn(req)) {
+    log('[vnc] WebSocket 未登录，已拒绝');
     socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
     socket.destroy();
     return;
   }
   if (!manager.status().running) {
+    log('[vnc] 浏览器未运行，WebSocket 已拒绝');
     socket.destroy();
     return;
   }

@@ -86,14 +86,10 @@ function renderBrowser(browser, novnc) {
   const frame = $('novncFrame');
   const wrap = $('screenWrap');
   if (browser.running) {
-    if (location.protocol === 'https:') {
-      wrap.hidden = true;
-      $('screenHint').textContent = '当前是 HTTPS 页面，无法内嵌 http 画面，请点「新窗口打开画面」。';
-    } else {
-      wrap.hidden = false;
-      if (frame.src !== novnc.direct) frame.src = novnc.direct;
-      $('screenHint').textContent = '画面里可以直接点、输入、扫码；空闲到期会自动关闭。';
-    }
+    // 画面走同源 /vnc 反代，HTTPS 下也能直接内嵌，不再有混合内容问题
+    wrap.hidden = false;
+    if (frame.src !== novnc.direct) frame.src = novnc.direct;
+    $('screenHint').textContent = '画面里可以直接点、输入、扫码；空闲到期会自动关闭。若一直黑屏，点右上「新窗口打开画面」看具体报错。';
   } else {
     wrap.hidden = true;
     frame.src = 'about:blank';
