@@ -62,7 +62,8 @@
     const error = document.getElementById('error');
     const submit = document.getElementById('submit');
     // 登录接口也要跟着 ingress 前缀走，不能写死根路径
-    const base = location.pathname.replace(/\/index\.html$/, '').replace(/\/$/, '');
+    const matched = location.pathname.match(/^\/(?:api\/)?hassio_ingress\/[^/]+/);
+    const base = matched ? matched[0] : '';
 
     form.addEventListener('submit', async (event) => {
       event.preventDefault();

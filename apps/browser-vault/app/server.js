@@ -626,6 +626,8 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, '0.0.0.0', () => {
   log(`[app] 面板已启动 http://0.0.0.0:${PORT}（账号 ${AUTH_USER}，密码在加载项「配置」页）`);
   log(`[app] 浏览器按需启动，空闲 ${idleMinutes} 分钟自动关闭`);
+  const vncHtml = path.join(NOVNC_DIR, 'vnc.html');
+  log(`[app] noVNC 目录 ${NOVNC_DIR}：${fs.existsSync(vncHtml) ? '正常' : '找不到 vnc.html，画面页会回落上游'}`);
 });
 
 /* --------------------------- 画面 WebSocket 反代 -------------------------- */

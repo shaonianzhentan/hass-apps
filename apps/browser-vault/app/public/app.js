@@ -63,7 +63,10 @@ function renderSites(sites) {
 // 画面地址按当前页面实际路径拼：HA 的 ingress 前缀只有前端知道
 // （Supervisor 转发时会把它剥掉，后端 req.url 里根本没有）
 function pageBase() {
-  return location.pathname.replace(/\/index\.html$/, '').replace(/\/$/, '');
+  // HA 的面板挂在 /api/hassio_ingress/<token>/ 下；直开端口时就是根。
+  // 只认这一段前缀，别去猜后面的文件名，登录页、画面页都能算对。
+  const matched = location.pathname.match(/^\/(?:api\/)?hassio_ingress\/[^/]+/);
+  return matched ? matched[0] : '';
 }
 
 function vncUrl() {

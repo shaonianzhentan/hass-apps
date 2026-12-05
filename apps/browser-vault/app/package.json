@@ -1,6 +1,6 @@
 {
   "name": "hass-apps-browser-vault",
-  "version": "0.4.5",
+  "version": "0.4.6",
   "private": true,
   "type": "module",
   "description": "Home Assistant app: shared browser for login credentials",

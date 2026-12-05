@@ -1,5 +1,12 @@
 # 变更记录
 
+## 2026-12-05 15:45 browser-vault 0.4.6：再挖三个隐患（登录页路径、Core API 权限、noVNC 目录自检）
+- 登录页路径：登录页会被服务端在任意路径下直接吐出（比如未登录时访问 `/…/vnc/vnc.html`），之前按「去掉最后一段文件名」算前缀，会把 `/vnc` 也当成前缀，登录请求打到 `…/vnc/api/login`。改成只认 `/api/hassio_ingress/<token>` 这一段，页面路径再怪也算得对；`app/public/app.js` 与 `login.html` 同规则。
+- Core API 权限：`config.yaml` 之前没有 `homeassistant_api: true`，`push.js` 用 `SUPERVISOR_TOKEN` 调 `/core/api/webhook/...` 会被 401，media_hub 的登录态推送实际到不了。已补上该权限。
+- noVNC 自检：启动时打印 `NOVNC_DIR` 是否存在 `vnc.html`，以后画面页 404 一眼能看出是镜像里缺文件还是路径问题。
+- 验证：前缀提取函数按六种真实路径跑过——`/`、`/index.html`、`/vnc/vnc.html` 得空前缀；`/api/hassio_ingress/TOK`、`…/TOK/`、`…/TOK/vnc/vnc.html`、`…/TOK/api/state` 全部得 `/api/hassio_ingress/TOK`；`node --check` 通过。
+- 备份：0.4.5 见提交 `123b36f`。
+
 ## 2026-12-05 15:10 browser-vault 0.4.5：全盘排查路径拼接，接口/登录/返回按钮一起收口
 - 排查范围：`public/index.html` 与 `public/app.js`、`public/login.html` 里的所有资源引用与请求地址，以及后端 `serveStatic`、`proxyVnc` 的路径处理。
 - 已确认没问题的：`index.html` 的 `style.css` / `app.js` 都是相对引用，ingress 下自动带前缀；`serveStatic` 已过滤 `..`；`/vnc/*` 静态读盘带目录越权校验；子进程失败不会崩服务。
