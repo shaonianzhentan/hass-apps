@@ -8,7 +8,8 @@ let lastShot = '';
 /* --------------------------------- 请求 --------------------------------- */
 
 async function api(path, options = {}) {
-  const response = await fetch(path, {
+  // 所有接口都拼在当前页面所在的路径下，ingress 前缀不会丢
+  const response = await fetch(`${pageBase()}/${path}`, {
     headers: { 'content-type': 'application/json', ...(options.headers || {}) },
     ...options,
     body: options.body ? JSON.stringify(options.body) : undefined,
@@ -323,7 +324,7 @@ $('btnBack').addEventListener('click', () => {
     /* 跨域时退化成自跳 */
   }
   setTimeout(() => {
-    if (!document.hidden && location.pathname.includes('hassio_ingress')) location.href = '/';
+    if (!document.hidden && location.pathname.includes('hassio_ingress')) location.href = `${pageBase()}/`;
   }, 1500);
 });
 
