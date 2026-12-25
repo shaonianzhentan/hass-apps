@@ -285,9 +285,22 @@ export function isEditable(name) {
   return !NON_EDITABLE_EXTENSIONS.includes(extension(name));
 }
 
+/**
+ * True for archive names. The device can unpack zips itself, so only those get
+ * the "unzip" action; other formats still show up with an archive icon but are
+ * offered a download instead of an unpack that would just fail.
+ */
+export function isArchive(name) {
+  return ARCHIVE_EXTENSIONS.includes(extension(name));
+}
+
+/** True only for the archives the device unpacks on its own disk. */
+export function isUnzipable(name) {
+  return extension(name) === "zip";
+}
+
 /** True for file names the preview dialog can display. */
-export function isImage(name) {
-  return Object.prototype.hasOwnProperty.call(IMAGE_MIME, extension(name));
+export function isImage(name) {  return Object.prototype.hasOwnProperty.call(IMAGE_MIME, extension(name));
 }
 
 /** MIME type of an image file name, guessed from its extension. */

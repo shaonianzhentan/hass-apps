@@ -170,6 +170,16 @@ export function createApi(hass) {
       return res.arrayBuffer();
     },
 
+    /** 解压：在设备本机解到压缩包旁边，加载项不碰数据 */
+    async unzip(path) {
+      return jsonPost("unzip", { path: toReal(path) });
+    },
+
+    /** 压缩：设备本机压成 zip，命名由设备决定 */
+    async zip(path) {
+      return jsonPost("zip", { path: toReal(path) });
+    },
+
     /** 下载到浏览器（目录不支持打包） */
     async download(path) {
       const real = toReal(path);

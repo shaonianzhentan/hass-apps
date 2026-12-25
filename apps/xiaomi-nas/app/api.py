@@ -206,12 +206,14 @@ class Handler(BaseHTTPRequestHandler):
                 LOGGER.exception("扫码启动失败")
                 return self._err(502, str(exc))
             return self._json({"ok": True, **info})
-        if route in ("/mkdir", "/move"):
+        if route in ("/mkdir", "/move", "/unzip", "/zip"):
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 payload = json.loads(self.rfile.read(length) or b"{}")
             except Exception:
                 return self._err(400, "请求体必须是 JSON")
+            if route in ("/unzip", "/zip"):
+                return self._archive(route, payload)
             try:
                 if route == "/mkdir":
                     target = self._norm(payload.get("path", ""), self.root_path)
@@ -246,6 +248,42 @@ class Handler(BaseHTTPRequestHandler):
         except DavError as exc:
             return self._err(exc.status if exc.status >= 400 else 502, str(exc))
         return self._json({"ok": True, "deleted": self._full_path()})
+
+    # ---------- 压缩包 ----------
+    def _archive(self, route: str, payload: dict):
+        """解压 / 压缩都在设备上完成，加载项只转发一次控制口请求。
+
+        实测（2026-12，真机控制口）：
+        - 解压：`decompress {"src_path": <绝对路径>}` 只认一个字段，源不是压缩包时
+          回 1118「不是压缩格式文件」，源不存在回 1105。
+        - 压缩：`compress {"encrypt": false, "src_path": <绝对路径>, "dst_path": <目标目录>}`，
+          成功只回 `{"code":0,"data":{"task_id":".."}}`，压缩包名字由设备自己定。
+        两者都是异步任务，所以这里只回“已受理”，是否完成由前端轮询目录得出。
+        """
+        if self.gateway is None:
+            return self._err(500, "网关未就绪")
+        rel = payload.get("path") or ""
+        if not rel:
+            return self._err(400, "需要 path")
+        target = self._norm(rel, self.root_path)
+        try:
+            abs_path = self.gateway.device_path(target[len(self.root_path):])
+            if route == "/unzip":
+                res = self.gateway.luci("decompress", {"src_path": abs_path})
+            else:
+                parent = os.path.dirname(abs_path.rstrip("/")) or abs_path
+                res = self.gateway.luci(
+                    "compress", {"encrypt": False, "src_path": abs_path, "dst_path": parent}
+                )
+        except Exception as exc:
+            LOGGER.exception("%s 失败 path=%s", route, target)
+            return self._err(502, str(exc))
+        code = res.get("code")
+        if code != 0:
+            msg = res.get("result") or res.get("errmsg") or ("设备返回 code=%s" % code)
+            return self._err(502, msg)
+        task = (res.get("data") or {}).get("task_id")
+        return self._json({"ok": True, "path": target, "task": task})
 
     # ---------- 具体动作 ----------
     def _upload(self):

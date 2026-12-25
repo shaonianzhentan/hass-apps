@@ -27,6 +27,7 @@ import {
   isEditable,
   isMedia,
   isPreviewable,
+  isUnzipable,
   isVideo,
   joinPath,
   opensInPreview,
@@ -1280,6 +1281,7 @@ class HaFileExplorerPanel extends HTMLElement {
     const actions = [];
     if (isDir) {
       actions.push(["download-folder", "mdi:download", this._t("download")]);
+      actions.push(["zip-folder", "mdi:zip-box-outline", this._t("compress")]);
       actions.push(["rename-folder", "mdi:rename-box", this._t("rename")]);
       actions.push(["info-folder", "mdi:information-outline", this._t("info")]);
       actions.push(["delete-folder", "mdi:delete", this._t("delete")]);
@@ -1294,7 +1296,12 @@ class HaFileExplorerPanel extends HTMLElement {
       if (isEditable(name)) {
         actions.push(["edit-item", "mdi:file-edit-outline", this._t("edit")]);
       }
+      // The device unpacks zips on its own disk: no bytes travel through the panel.
+      if (isUnzipable(name)) {
+        actions.push(["unzip-item", "mdi:folder-zip-outline", this._t("unzip")]);
+      }
       actions.push(["download-item", "mdi:download", this._t("download")]);
+      actions.push(["zip-item", "mdi:zip-box-outline", this._t("compress")]);
       actions.push(["rename-item", "mdi:rename-box", this._t("rename")]);
       actions.push(["info-item", "mdi:information-outline", this._t("info")]);
       actions.push(["delete-item", "mdi:delete", this._t("delete")]);
@@ -2589,6 +2596,15 @@ class HaFileExplorerPanel extends HTMLElement {
       case "delete-item":
         this._confirmDelete(joinPath(parts, name), name, false);
         break;
+      case "unzip-item":
+        this._startArchive("unzip", joinPath(parts, name), name);
+        break;
+      case "zip-item":
+        this._startArchive("zip", joinPath(parts, name), name);
+        break;
+      case "zip-folder":
+        this._startArchive("zip", node.dataset.path || joinPath(parts, name), name);
+        break;
       case "back":
         this._closeEditor();
         break;
@@ -2612,6 +2628,9 @@ class HaFileExplorerPanel extends HTMLElement {
         "delete-item",
         "info-item",
         "download-folder",
+        "zip-folder",
+        "unzip-item",
+        "zip-item",
         "rename-folder",
         "info-folder",
         "delete-folder",
@@ -2756,6 +2775,53 @@ class HaFileExplorerPanel extends HTMLElement {
     // A preview belongs to the folder it was opened in.
     if (this._preview) this._closePreview();
     this._load(path);
+  }
+
+  /**
+   * Unzip / compress run on the device as async jobs, and the device picks the
+   * output name itself (a zip of "报告" becomes "报告.zip", an unpack of
+   * "照片.zip" becomes a folder). So instead of trusting a task id, remember
+   * what the folder looked like and re-list it until something new shows up.
+   */
+  async _startArchive(action, path, name) {
+    const dir = this._path;
+    const before = new Set((this._items || []).map((it) => `${it.type}:${it.name}`));
+    this._toast(this._t(action === "unzip" ? "unzipRunning" : "compressRunning", name));
+    try {
+      if (action === "unzip") await this._api.unzip(path);
+      else await this._api.zip(path);
+    } catch (err) {
+      this._toast(err.message || this._t("requestFailed"), "error");
+      return;
+    }
+    const appear = await this._waitForNew(dir, before);
+    // `_load` bails out while another listing is in flight, so wait for that
+    // one to settle instead of silently keeping a stale view.
+    for (let i = 0; i < 25 && this._loading; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    // The user may have navigated away meanwhile; only touch the view if the
+    // folder on screen is still the one that changed. Reload first, then toast:
+    // a repaint clears the toast layer, so toasting early would eat the message.
+    if (this._path === dir && !this._preview) await this._load(dir);
+    if (appear) this._toast(this._t(action === "unzip" ? "unzipDone" : "compressDone", appear));
+    else this._toast(this._t("archiveSlow", name), "error");
+  }
+
+  /** Poll the folder list for a new entry; returns its name, or "" on timeout. */
+  async _waitForNew(dir, before, tries = 45) {
+    for (let i = 0; i < tries; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      try {
+        const items = await this._api.list(dir);
+        if (!Array.isArray(items)) continue;
+        const fresh = items.find((it) => !before.has(`${it.type}:${it.name}`));
+        if (fresh) return fresh.name;
+      } catch (_err) {
+        // Device busy during the job; keep polling until the deadline.
+      }
+    }
+    return "";
   }
 
   async _openEditor(name) {

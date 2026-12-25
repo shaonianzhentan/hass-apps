@@ -128,6 +128,7 @@ SDK 与厂商库一起放 `/system/lib64`，跟容器自己的 musl 完全隔离
 - 文本文件在线编辑：语法高亮、行号、格式化、语法体检、保存
 - 图片 / 视频预览：适应窗口 / 原始大小 / 上一张下一张
 - 文档预览：PDF（浏览器自带阅读器）、Word `.docx`（docx-preview）、Excel `.xlsx/.xlsm/.xls` 与 CSV（SheetJS）
+- 压缩包：右键「压缩为 zip」/「解压」，**解压和压缩都在设备本机完成**，加载项只发一条控制口请求，数据不经过面板
 - 中文界面（内置语言包，不依赖 HA 的集成翻译）
 
 文档预览在前端解析，后端只出原始字节：`docx-preview`、`JSZip`、`SheetJS` 三个库放在
@@ -150,6 +151,8 @@ SDK 与厂商库一起放 `/system/lib64`，跟容器自己的 musl 完全隔离
 | DELETE | `/api/file?path=/a.txt` | 删除文件 / 空目录 |
 | POST | `/api/mkdir` | JSON `{"path":"/新目录"}` |
 | POST | `/api/move` | JSON `{"from":"/a.txt","to":"/dir/b.txt"}` |
+| POST | `/api/unzip` | JSON `{"path":"/资料包.zip"}`，设备本机解压，只回“已受理” |
+| POST | `/api/zip` | JSON `{"path":"/周报.docx"}`，设备本机压成 zip，包名由设备决定 |
 
 面板页面与静态资源（`/`、`/static/*`）不校验密码，它们只是空壳，数据全在 `/api/*` 后面。
 
@@ -186,6 +189,7 @@ net use Z: http://<HA地址>:5005/pool0/data /user:<auth_user> <auth_password>
 - **WebDAV 走的是 http**：设备 5000 端口本身没有 TLS，客户端到加载项这段也没 TLS。要在公网用，必须由外层反代（HA 的 https 入口）终结 TLS。
 - **目录删除**：设备端不支持递归删除非空目录，删之前先清空。
 - **面板下载目录**：浏览器端不打包 zip，选目录下载会提示不支持；目录里的文件可以逐个下载（WebDAV 侧不受影响）。
+- **压缩包**：解压/压缩交给设备的 `filemgr` 控制口，面板只负责发指令并轮询结果，所以是异步的——大包可能等十几秒才出现在列表里。解压**只认 zip**（rar/7z 设备不认，右键只给下载）；压缩产物名由设备决定（`周报.docx` → `周报.zip`），统一压到同目录，不能选目标位置。
 - **二进制来源**：`libaxon.so`、`libsodium.so` 取自小米官方 Android 客户端 APK（1.0.10.531）的 arm64 目录，版权归小米所有，此处仅作个人自用集成，不构成任何授权。为避免把厂商二进制写进 git 历史，这两个文件**不在仓库里**，改由 Release [`xiaomi-nas-native-1.0.10.531`](../../releases/tag/xiaomi-nas-native-1.0.10.531) 附件分发，Dockerfile 构建时下载并逐个校验 sha256。
 
 ## 构建

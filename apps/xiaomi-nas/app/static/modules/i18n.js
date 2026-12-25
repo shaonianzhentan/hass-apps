@@ -41,6 +41,11 @@ const ARGS = {
   download_confirm: ["name"],
   download_confirm_folder: ["name"],
   delete_confirm: ["name"],
+  unzip_running: ["name"],
+  compress_running: ["name"],
+  unzip_done: ["name"],
+  compress_done: ["name"],
+  archive_slow: ["name"],
   items: ["count"],
 };
 

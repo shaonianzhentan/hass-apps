@@ -31,7 +31,6 @@ DEVICE_DAV_PORT = DEV_PORT_DAV
 DEVICE_LUCI_PORT = DEV_PORT_LUCI
 LOG_PATH = os.path.join(DATA_DIR, "axon.log")
 AUTH_PATH = os.path.join(DATA_DIR, "nas-auth.json")
-POOL_INFO_PATH = "/cgi-bin/luci/filemgr/get_pool_info"
 
 # ---- 以下为内部常量，不做成配置项 ----
 ROOT_PATH = "/pool0/data"          # 设备数据盘根（实测只有 pool0 一个池）
@@ -117,6 +116,7 @@ class Gateway:
         self.auth = auth or {}
         self.lock = threading.Lock()
         self.dav = None
+        self.dav_user = ""
         self.local_port = None
         self.last_error = None
         self.cloud = None
@@ -230,12 +230,15 @@ class Gateway:
             LOGGER.error("登录后重连失败: %s", exc)
 
     # ---------- 连接 ----------
-    def _fetch_device_dav(self) -> dict:
-        """从设备控制口（隧道 443 + 客户端证书）读 WebDAV 账号口令。
+    def luci(self, action: str, payload: dict | None = None) -> dict:
+        """POST 一个 filemgr 控制口动作，返回设备应答里 data 之外的整体字典。
 
-        实测（2026-12 真机）：POST /cgi-bin/luci/filemgr/get_pool_info
-        -> {"code":0,...,"data":{"webDAV":{"username":"u<uid>","password":"<随机串>",...}}}
-        443 的 nginx 强制客户端证书，所以先确保有一张有效证书（cert.py 自动签发/续期）。
+        链路：隧道 443 + 客户端证书（nginx 强制 mTLS），body 必须是 JSON ——
+        空 body 或别的 content-type 会被设备以 code 1010 拒掉（实测）。
+
+        实测（2026-12，真机）：动作名不存在时设备回 403，参数不全回
+        {"code":1002,"result":"缺少参数"}，值不合法回 1003，业务失败回 1xxx。
+        所以这里把设备原始应答交回去，由调用方按 code 决定怎么报错。
         """
         if self.tunnel is None:
             raise RuntimeError("隧道尚未建立")
@@ -251,13 +254,14 @@ class Gateway:
         ctx.verify_mode = ssl.CERT_NONE      # 隧道口是设备自签证书
         ctx.load_cert_chain(cert_path, key_path)
 
+        body = json.dumps(payload or {}).encode()
         conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=25, context=ctx)
         try:
             conn.request(
                 "POST",
-                POOL_INFO_PATH,
-                body=b"{}",
-                headers={"Content-Type": "application/json", "Content-Length": "2"},
+                "/cgi-bin/luci/filemgr/" + action,
+                body=body,
+                headers={"Content-Type": "application/json", "Content-Length": str(len(body))},
             )
             resp = conn.getresponse()
             raw = resp.read()
@@ -270,9 +274,34 @@ class Gateway:
         if status != 200:
             raise RuntimeError("设备控制口返回 HTTP %s" % status)
         try:
-            payload = json.loads(raw)
+            return json.loads(raw)
         except Exception:
             raise RuntimeError("设备控制口应答不是 JSON: %r" % raw[:120])
+
+    def device_path(self, rel: str) -> str:
+        """把面板里的相对路径翻成设备上的绝对路径。
+
+        WebDAV 的 alias_root 是 /home/u<uid>，数据根是 /pool0/data，
+        设备控制口只认后者拼起来的绝对路径（实测传 /pool0/... 会报「源文件不存在」）。
+        """
+        user = str(self.dav_user or "").strip()
+        if not user:
+            cached = load_device_dav()
+            user = str(cached.get("user") or "").strip()
+        if not user:
+            raise RuntimeError("还不知道设备账号，无法拼出设备路径")
+        base = "/home/" + user + ROOT_PATH
+        clean = "/" + str(rel or "").strip("/")
+        return base if clean == "/" else base + clean
+
+    def _fetch_device_dav(self) -> dict:
+        """从设备控制口（隧道 443 + 客户端证书）读 WebDAV 账号口令。
+
+        实测（2026-12 真机）：POST /cgi-bin/luci/filemgr/get_pool_info
+        -> {"code":0,...,"data":{"webDAV":{"username":"u<uid>","password":"<随机串>",...}}}
+        443 的 nginx 强制客户端证书，所以先确保有一张有效证书（cert.py 自动签发/续期）。
+        """
+        payload = self.luci("get_pool_info")
         dav = ((payload.get("data") or {}).get("webDAV")) or {}
         user = str(dav.get("username") or "").strip()
         password = str(dav.get("password") or "").strip()
@@ -321,6 +350,7 @@ class Gateway:
         port = ports.get(DEVICE_DAV_PORT) or self.tunnel.port(DEVICE_DAV_PORT)
         self.local_port = port
         cred = self._resolve_device_dav()
+        self.dav_user = cred["user"]
         self.dav = DavClient(port, cred["user"], cred["password"])
         self.dav.listdir(ROOT_PATH)  # 探活
         LOGGER.info("设备就绪：WebDAV 127.0.0.1:%d，根目录 %s", port, ROOT_PATH)
@@ -342,6 +372,7 @@ class Gateway:
             raise ValueError("尚未绑定小米账号，无法确定设备账号")
         save_device_dav("u" + uid, password)
         self.dav = None
+        self.dav_user = "u" + uid
         self.local_port = None
         self.last_error = None
         threading.Thread(target=self._reconnect, name="dav-cred-connect", daemon=True).start()
