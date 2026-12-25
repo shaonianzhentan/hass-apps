@@ -141,7 +141,7 @@ net use Z: http://<HA地址>:5005/pool0/data /user:<auth_user> <auth_password>
 - **WebDAV 走的是 http**：设备 5000 端口本身没有 TLS，客户端到加载项这段也没 TLS。要在公网用，必须由外层反代（HA 的 https 入口）终结 TLS。
 - **目录删除**：设备端不支持递归删除非空目录，删之前先清空。
 - **面板下载目录**：浏览器端不打包 zip，选目录下载会提示不支持；目录里的文件可以逐个下载（WebDAV 侧不受影响）。
-- **二进制来源**：`native/libaxon.so`、`native/libsodium.so` 取自小米官方 Android 客户端 APK（1.0.10.531）的 arm64 目录，**不进本仓库**（公开仓库不放厂商二进制）。自用构建时把这两个 `.so` 放到 `native/` 下，并用 `native/patch_chk.py` 为 musl 运行环境打 stack-chk 补丁。
+- **二进制来源**：`libaxon.so`、`libsodium.so` 取自小米官方 Android 客户端 APK（1.0.10.531）的 arm64 目录，版权归小米所有，此处仅作个人自用集成，不构成任何授权。为避免把厂商二进制写进 git 历史，这两个文件**不在仓库里**，改由 Release [`xiaomi-nas-native-1.0.10.531`](../../releases/tag/xiaomi-nas-native-1.0.10.531) 附件分发，Dockerfile 构建时下载并逐个校验 sha256；`patch_chk.py` 记录了为在 musl 上运行所做的 stack-chk 补丁（Release 里放的是已打过补丁的版本）。
 
 ## 构建
 
@@ -151,3 +151,5 @@ net use Z: http://<HA地址>:5005/pool0/data /user:<auth_user> <auth_password>
 ```bash
 docker build --build-arg BUILD_FROM=ghcr.io/home-assistant/aarch64-base:3.20 -t xiaomi-nas apps/xiaomi-nas
 ```
+
+`native/` 下没有 `.so` 时构建会自动从上面的 Release 拉取并校验 sha256；想用自己的版本就先把文件放进 `native/`，构建会优先使用本地文件（仍会校验 hash，换版本需同步改 `Dockerfile` 里的 `NATIVE_BASE_URL` / `*_SHA256`）。
