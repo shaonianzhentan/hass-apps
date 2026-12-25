@@ -5,8 +5,8 @@ ARG BUILD_ARCH=aarch64
 # libaxon.so 只有 arm64 版本，其它架构直接失败，避免产出跑不起来的镜像
 RUN test "${BUILD_ARCH}" = "aarch64" || { echo "xiaomi-nas 仅支持 aarch64（当前 ${BUILD_ARCH}）" >&2; exit 1; }
 
-# python3 跑业务层；gcc 只用于把 bionic 兼容垫片和 RPC 回调桥就地编译成 .so
-RUN apk add --no-cache python3 tzdata ca-certificates curl gcc musl-dev
+# python3 跑业务层；gcc/musl-dev 只在下面那条 RUN 里临时装，编完即卸，不进最终镜像
+RUN apk add --no-cache python3 tzdata ca-certificates curl
 
 # 厂商二进制不进仓库，构建时从 Release 附件取；sha256 对不上就中断
 ARG NATIVE_BASE_URL=https://github.com/shaonianzhentan/hass-apps/releases/download/xiaomi-nas-native-1.0.10.531
@@ -18,9 +18,10 @@ COPY app/ /opt/app/
 COPY native/ /opt/native/
 
 # 1) 取 libaxon.so / libsodium.so（本地已放则直接用），逐个校验 sha256
-# 2) 编译 bionic -> musl 垫片与 RPC 回调桥
+# 2) 临时装编译工具链，编译 bionic -> musl 垫片与 RPC 回调桥，编完立刻卸掉
 # 3) 摆好 libaxon 依赖的 bionic 库名（libc.so / libdl.so / libm.so 全部指向 musl libc）
 RUN set -eux; \
+    apk add --no-cache --virtual .build gcc musl-dev; \
     cd /opt/native; \
     for f in libaxon.so libsodium.so; do \
         [ -s "$f" ] || curl -fsSL --retry 3 -o "$f" "${NATIVE_BASE_URL}/$f"; \
@@ -34,7 +35,8 @@ RUN set -eux; \
     cp /lib/libc.musl-*.so.1 /opt/native/lib/libc.so; \
     ln -sf libc.so /opt/native/lib/libdl.so; \
     ln -sf libc.so /opt/native/lib/libm.so; \
-    rm -f /opt/native/libc.so /opt/native/libsodium.so /opt/native/libaxon.so /opt/native/libbionic_compat.so /opt/native/libcb.so
+    rm -f /opt/native/libc.so /opt/native/libsodium.so /opt/native/libaxon.so /opt/native/libbionic_compat.so /opt/native/libcb.so; \
+    apk del --no-network .build
 
 ENV LANG=C.UTF-8 \
     TZ=Asia/Shanghai \
