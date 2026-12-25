@@ -27,7 +27,42 @@ DEVICE_DAV_PORT = 5000
 LOG_PATH = os.path.join(DATA_DIR, "axon.log")
 AUTH_PATH = os.path.join(DATA_DIR, "nas-auth.json")
 
+# ---- 以下为内部常量，不做成配置项 ----
+ROOT_PATH = "/pool0/data"          # 设备数据盘根（实测只有 pool0 一个池）
+WEBDAV_PORT = 5005                 # 本地 WebDAV 对外端口（绑 127.0.0.1）
+WEBDAV_BIND = "127.0.0.1"
+LOG_LEVEL = "info"
+DEVICE_DAV_PATH = os.path.join(DATA_DIR, "device-dav.json")
+
 LOGGER = logging.getLogger("main")
+
+
+def load_device_dav() -> dict:
+    """设备访问凭据：username=u<uid>，password=设备随机串。
+
+    由面板引导填一次后落盘，不进配置项。
+    """
+    if not os.path.isfile(DEVICE_DAV_PATH):
+        return {}
+    try:
+        with open(DEVICE_DAV_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception as exc:
+        LOGGER.warning("读取 %s 失败: %s", DEVICE_DAV_PATH, exc)
+        return {}
+    if not data.get("user") or not data.get("password"):
+        return {}
+    return data
+
+
+def save_device_dav(user: str, password: str) -> None:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = DEVICE_DAV_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"user": user, "password": password}, fh, ensure_ascii=False, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, DEVICE_DAV_PATH)
+    LOGGER.info("设备访问凭据已写入 %s（user=%s）", DEVICE_DAV_PATH, user)
 
 
 def load_options() -> dict:
@@ -186,16 +221,34 @@ class Gateway:
             raise RuntimeError("隧道未就绪（state=%s）" % self.tunnel.state)
         port = self.tunnel.portmap(DEVICE_DAV_PORT)
         self.local_port = port
-        dav_user = self.opts.get("dav_user") or ""
-        dav_password = self.opts.get("dav_password") or ""
-        if not dav_user or not dav_password:
-            raise RuntimeError(
-                "缺少设备 WebDAV 口令：请在配置里填 dav_user / dav_password（u<uid> 与设备生成的口令），保存后重启"
-            )
-        self.dav = DavClient(port, dav_user, dav_password)
-        root = self.opts.get("root_path") or "/pool0/data"
-        self.dav.listdir(root)  # 探活
-        LOGGER.info("设备就绪：WebDAV 127.0.0.1:%d，根目录 %s", port, root)
+        cred = load_device_dav()
+        if not cred:
+            raise RuntimeError("尚未填写设备访问口令：请在面板里填一次")
+        self.dav = DavClient(port, cred["user"], cred["password"])
+        self.dav.listdir(ROOT_PATH)  # 探活
+        LOGGER.info("设备就绪：WebDAV 127.0.0.1:%d，根目录 %s", port, ROOT_PATH)
+
+    def apply_device_dav(self, password: str) -> dict:
+        """面板提交设备口令：user 由 uid 自动拼（u<uid>），只存口令。"""
+        password = (password or "").strip()
+        if not password:
+            raise ValueError("设备访问口令不能为空")
+        uid = str(self.auth.get("user_id") or self.opts.get("user_id") or "").strip()
+        if not uid:
+            # 兜底：从 nas-auth.json 再读一次
+            try:
+                with open(AUTH_PATH, "r", encoding="utf-8") as fh:
+                    uid = str(json.load(fh).get("user_id") or "").strip()
+            except Exception:
+                uid = ""
+        if not uid:
+            raise ValueError("尚未绑定小米账号，无法确定设备账号")
+        save_device_dav("u" + uid, password)
+        self.dav = None
+        self.local_port = None
+        self.last_error = None
+        threading.Thread(target=self._reconnect, name="dav-cred-connect", daemon=True).start()
+        return {"user": "u" + uid}
 
     # ---------- 自愈 ----------
     def watchdog(self):
@@ -207,7 +260,7 @@ class Gateway:
                     if not self._has_account():
                         continue
                     raise RuntimeError("尚未连接")
-                self.dav.listdir(self.opts.get("root_path") or "/pool0/data")
+                self.dav.listdir(ROOT_PATH)
                 failures = 0
                 self.last_error = None
             except Exception as exc:
@@ -226,23 +279,29 @@ class Gateway:
                     time.sleep(20)
 
     def status(self):
+        need_login = not self._has_account()
+        cred = load_device_dav()
         if self.tunnel is not None:
             state = self.tunnel.state
         else:
-            state = "need_login" if not self._has_account() else "no_device"
+            state = "need_login" if need_login else "no_device"
+        if not need_login and not cred:
+            state = "need_device_dav"
         return {
             "state": state,
-            "need_login": not self._has_account(),
+            "need_login": need_login,
+            "need_device_dav": (not need_login) and (not cred),
+            "device_dav_user": cred.get("user") or "",
             "ready": self.dav is not None,
             "dav_port": self.local_port,
-            "root_path": self.opts.get("root_path"),
+            "root_path": ROOT_PATH,
             "did": self.opts.get("did"),
             "model": self.opts.get("model"),
             "account": {
                 "cuser": self.opts.get("cuser"),
                 "nick": self.auth.get("nick") or "",
-                "logged_in": self._has_account(),
-                "source": "qr" if self.auth.get("service_token") else ("config" if self._has_account() else ""),
+                "logged_in": not need_login,
+                "source": "qr" if self.auth.get("service_token") else ("config" if not need_login else ""),
             },
             "error": self.last_error,
         }
@@ -250,7 +309,7 @@ class Gateway:
 
 def main():
     opts = load_options()
-    level = getattr(logging, (opts.get("log_level") or "info").upper(), logging.INFO)
+    level = getattr(logging, LOG_LEVEL.upper(), logging.INFO)
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
     auth = load_auth(opts)
@@ -275,13 +334,13 @@ def main():
     threading.Thread(target=bootstrap, name="bootstrap", daemon=True).start()
     threading.Thread(target=gw.watchdog, name="watchdog", daemon=True).start()
 
-    root = opts.get("root_path") or "/pool0/data"
-    auth_user = (opts.get("auth_user") or "").strip()
+    root = ROOT_PATH
+    auth_user = (opts.get("auth_user") or "admin").strip() or "admin"
     auth_password = opts.get("auth_password") or ""
-    if not auth_user or not auth_password:
-        LOGGER.error("未配置 auth_user / auth_password：所有接口与 WebDAV 都会拒绝访问")
+    if not auth_password:
+        LOGGER.error("未配置 auth_password：所有接口与 WebDAV 都会拒绝访问")
 
-    httpd = serve(PORT, _DynamicDav(gw), root, auth_user, auth_password, gw.status)
+    httpd = serve(PORT, _DynamicDav(gw), root, auth_user, auth_password, gw.status, gw)
 
     webdav_server = None
     if auth_user and auth_password:
@@ -292,8 +351,8 @@ def main():
             return dav.port, dav.auth
 
         webdav_server = webdav_mod.serve(
-            opts.get("webdav_bind") or "127.0.0.1",
-            int(opts.get("webdav_port") or 5005),
+            WEBDAV_BIND,
+            WEBDAV_PORT,
             _upstream,
             root,
             auth_user,

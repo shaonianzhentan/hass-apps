@@ -45,6 +45,7 @@ class Handler(BaseHTTPRequestHandler):
     auth_user = ""
     auth_password = ""
     status = None
+    gateway = None
 
     def log_message(self, fmt, *args):
         LOGGER.debug("%s - %s", self.address_string(), fmt % args)
@@ -145,6 +146,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, **self.status()})
             if route == "/account/qr":
                 return self._json({"ok": True, **qrlogin.MANAGER.status()})
+            if route == "/device/dav":
+                info = self.status() or {}
+                return self._json(
+                    {
+                        "ok": True,
+                        "configured": not info.get("need_device_dav"),
+                        "user": info.get("device_dav_user") or "",
+                    }
+                )
         except DavError as exc:
             return self._err(exc.status if exc.status >= 400 else 502, str(exc))
         except Exception as exc:
@@ -163,6 +173,22 @@ class Handler(BaseHTTPRequestHandler):
             return self._upload()
         if route == "/upload":
             return self._upload()
+        if route == "/device/dav":
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                payload = json.loads(self.rfile.read(length) or b"{}")
+            except Exception:
+                return self._err(400, "请求体必须是 JSON")
+            if self.gateway is None:
+                return self._err(500, "网关未就绪")
+            try:
+                res = self.gateway.apply_device_dav(payload.get("password", ""))
+            except ValueError as exc:
+                return self._err(400, str(exc))
+            except Exception as exc:
+                LOGGER.exception("保存设备口令失败")
+                return self._err(500, str(exc))
+            return self._json({"ok": True, **res})
         return self._err(404, "未知接口")
 
     def do_POST(self):
@@ -302,12 +328,21 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def serve(port: int, dav, root_path: str, auth_user: str, auth_password: str, status_fn):
+def serve(
+    port: int,
+    dav,
+    root_path: str,
+    auth_user: str,
+    auth_password: str,
+    status_fn,
+    gateway=None,
+):
     Handler.dav = dav
     Handler.root_path = root_path
     Handler.auth_user = auth_user
     Handler.auth_password = auth_password
     Handler.status = staticmethod(status_fn)
+    Handler.gateway = gateway
     httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
     httpd.daemon_threads = True
     LOGGER.info("HTTP 接口监听 :%d", port)

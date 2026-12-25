@@ -127,7 +127,7 @@
   button.primary:hover { filter: brightness(1.06); }
   button.primary:active { transform: translateY(1px); }
   button.primary:disabled { opacity: .65; cursor: default; }
-  #login-error {
+  #login-error, #dav-error {
     margin: 14px 0 0; min-height: 18px;
     color: var(--danger); font-size: 13px;
   }
@@ -213,7 +213,30 @@
   </div>
 </div>
 
-<!-- 第三段：文件管理器 -->
+<!-- 第三段：账号已绑定，还差设备访问口令（填一次） -->
+<div id="dav" class="screen" hidden>
+  <div class="card">
+    <div class="logo">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 1a5 5 0 0 0-5 5v3H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-9a2 2 0 0 0-2-2h-1V6a5 5 0 0 0-5-5zm0 2a3 3 0 0 1 3 3v3H9V6a3 3 0 0 1 3-3zm0 11a2 2 0 0 1 1 3.73V19a1 1 0 0 1-2 0v-1.27A2 2 0 0 1 12 14z"/>
+      </svg>
+    </div>
+    <h1>填写设备访问口令</h1>
+    <p class="sub">小米账号已绑定，还差最后一步：设备自己生成的访问口令</p>
+
+    <div class="field">
+      <label for="dav-password">设备访问口令</label>
+      <input id="dav-password" type="password" autocomplete="off" spellcheck="false">
+    </div>
+    <p class="hint" id="dav-user-hint">设备账号会自动按小米账号推导，只需填口令</p>
+
+    <button class="primary" id="dav-submit" type="button">保存并连接</button>
+    <p id="dav-error" hidden></p>
+    <div class="bind-foot"><a id="dav-logout">退出登录</a></div>
+  </div>
+</div>
+
+<!-- 第四段：文件管理器 -->
 <div id="app" hidden></div>
 
 <script type="module" src="static/bootstrap.js"></script>

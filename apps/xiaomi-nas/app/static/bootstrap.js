@@ -79,11 +79,19 @@ const $bindLogout = document.getElementById("bind-logout");
 const $qrImg = document.getElementById("qr-img");
 const $qrBox = $bind.querySelector(".qr-box");
 
+const $dav = document.getElementById("dav");
+const $davPass = document.getElementById("dav-password");
+const $davErr = document.getElementById("dav-error");
+const $davBtn = document.getElementById("dav-submit");
+const $davUserHint = document.getElementById("dav-user-hint");
+const $davLogout = document.getElementById("dav-logout");
+
 let mounted = false;
 
 function showLogin(message) {
   $app.hidden = true;
   $bind.hidden = true;
+  $dav.hidden = true;
   $login.hidden = false;
   $err.textContent = message || "";
   $err.hidden = !message;
@@ -93,12 +101,27 @@ function showLogin(message) {
 function showBind({ title, sub, waitOnly } = {}) {
   $login.hidden = true;
   $app.hidden = true;
+  $dav.hidden = true;
   $bind.hidden = false;
   $bindTitle.textContent = title || "绑定小米账号";
   $bindSub.textContent = sub || "还没有绑定小米账号，扫一次即可进入";
   $bindBtn.textContent = waitOnly ? "重新检查" : "重新获取二维码";
   $bindBtn.dataset.mode = waitOnly ? "wait" : "qr";
   $qrBox.hidden = !!waitOnly;
+}
+
+function showDav(user) {
+  $login.hidden = true;
+  $bind.hidden = true;
+  $app.hidden = true;
+  $dav.hidden = false;
+  $davUserHint.textContent = user
+    ? `设备账号 ${user}（按小米账号自动推导）`
+    : "设备账号会自动按小米账号推导，只需填口令";
+  $davBtn.disabled = false;
+  $davBtn.textContent = "保存并连接";
+  $davErr.hidden = true;
+  $davPass.focus();
 }
 
 function logout() {
@@ -144,6 +167,11 @@ function route(info) {
     // 没绑定小米账号：停在绑定层扫码
     showBind();
     startQr();
+    return;
+  }
+  if (info.need_device_dav) {
+    // 账号已绑定，还差设备访问口令
+    showDav(info.device_dav_user);
     return;
   }
   if (info.ready) {
@@ -311,6 +339,61 @@ if ($bindBtn) {
 
 if ($bindLogout) {
   $bindLogout.addEventListener("click", () => logout());
+}
+
+/* ---------- 设备访问口令（填一次） ---------- */
+if ($davBtn) {
+  $davBtn.addEventListener("click", async () => {
+    const password = $davPass.value.trim();
+    if (!password) {
+      $davErr.textContent = "请输入设备访问口令";
+      $davErr.hidden = false;
+      $davPass.focus();
+      return;
+    }
+    $davBtn.disabled = true;
+    $davBtn.textContent = "保存中…";
+    $davErr.hidden = true;
+    try {
+      const res = await authedFetch("api/device/dav", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || `保存失败（HTTP ${res.status}）`);
+      }
+      $davPass.value = "";
+      $davBtn.textContent = "正在连接设备…";
+      for (let i = 0; i < 90; i += 1) {
+        await new Promise((r) => setTimeout(r, 2000));
+        try {
+          const hr = await authedFetch("api/health");
+          const info = await hr.json();
+          if (info.ready) {
+            enter(info.root_path);
+            return;
+          }
+        } catch (_err) {
+          /* 继续等 */
+        }
+      }
+      $davBtn.disabled = false;
+      $davBtn.textContent = "保存并连接";
+      $davErr.textContent = "口令已保存，但设备仍未连上；核对口令后再试一次";
+      $davErr.hidden = false;
+    } catch (err) {
+      $davBtn.disabled = false;
+      $davBtn.textContent = "保存并连接";
+      $davErr.textContent = err.message || "保存失败";
+      $davErr.hidden = false;
+    }
+  });
+}
+
+if ($davLogout) {
+  $davLogout.addEventListener("click", () => logout());
 }
 
 /* ---------- 启动 ---------- */
