@@ -47,10 +47,10 @@ ENV LANG=C.UTF-8 \
     LD_PRELOAD=/opt/native/lib/libbionic_compat.so
 
 # musl 加载器启动时会自读 /etc/ld-musl-<arch>.path 搜索共享库。
-# HA base 镜像用 s6-overlay 起服务，Docker 的 ENV 不一定传进子进程，
-# 导致 libaxon.so 同目录的 libsodium.so 找不到（报 No such file or directory）。
-# 写进加载器配置文件后，不依赖任何环境变量。
-RUN echo "/opt/native/lib" > /etc/ld-musl-aarch64.path
+# 一旦这个文件存在，加载器就只按它列的目录找，默认的 /lib:/usr/local/lib:/usr/lib
+# 会失效（缺了它们连 libpython3.12.so 都加载不到）。所以必须把默认路径原样带上，
+# 厂商库目录放在最后，避免覆盖系统库。
+RUN printf '/lib:/usr/local/lib:/usr/lib:/opt/native/lib\n' > /etc/ld-musl-aarch64.path
 
 EXPOSE 8109
 # 再显式 export 一次，双保险：s6 起进程时 ENV 可能丢失
