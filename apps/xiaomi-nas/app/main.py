@@ -1,31 +1,37 @@
 #!/usr/bin/env python3
 """小米智能存储（NAS）→ Home Assistant 网关。
 
-链路：libaxon(arm64, P2P 隧道) → 设备 5000(WebDAV) → 本进程暴露 HTTP 接口
+链路：libaxon(arm64, P2P 隧道) → 设备 5000(WebDAV) / 443(LuCI 控制口) → 本进程暴露 HTTP 接口
 能力：文件列表 / 上传 / 下载（+ 删除）
 登录：小米账号扫码（/api/account/qr），凭证落盘 /data/nas-auth.json，重连自动生效
+设备口令：加载项自己申请客户端证书（cert.py）→ 隧道 443 读设备 WebDAV 口令，全程无需手填
 """
+import http.client
 import json
 import logging
 import os
 import signal
+import ssl
 import sys
 import threading
 import time
 
 import qrlogin
 from api import serve
+from cert import DeviceCert
 from cloud import CloudClient
 from dav import DavClient, DavError
-from tunnel import NasTunnel
+from tunnel import DEV_PORT_DAV, DEV_PORT_LUCI, NasTunnel
 import webdav as webdav_mod
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 NATIVE_DIR = os.environ.get("NATIVE_DIR", "/opt/native")
 PORT = int(os.environ.get("PORT", "8109"))
-DEVICE_DAV_PORT = 5000
+DEVICE_DAV_PORT = DEV_PORT_DAV
+DEVICE_LUCI_PORT = DEV_PORT_LUCI
 LOG_PATH = os.path.join(DATA_DIR, "axon.log")
 AUTH_PATH = os.path.join(DATA_DIR, "nas-auth.json")
+POOL_INFO_PATH = "/cgi-bin/luci/filemgr/get_pool_info"
 
 # ---- 以下为内部常量，不做成配置项 ----
 ROOT_PATH = "/pool0/data"          # 设备数据盘根（实测只有 pool0 一个池）
@@ -38,9 +44,10 @@ LOGGER = logging.getLogger("main")
 
 
 def load_device_dav() -> dict:
-    """设备访问凭据：username=u<uid>，password=设备随机串。
+    """设备 WebDAV 账号口令（username=u<uid>，password=设备随机串）。
 
-    由面板引导填一次后落盘，不进配置项。
+    正常情况下由 _fetch_device_dav() 自动从设备控制口读出来并缓存到这里；
+    只有在读不到（比如控制口临时不通）时才回退到这份缓存。
     """
     if not os.path.isfile(DEVICE_DAV_PATH):
         return {}
@@ -114,20 +121,30 @@ class Gateway:
         self.last_error = None
         self.cloud = None
         self.tunnel = None
+        self.cert = None
         self._build()
 
     # ---------- 账号 ----------
     def _has_account(self) -> bool:
         return bool(self.opts.get("ssecurity") and self.opts.get("service_token") and self.opts.get("cuser"))
 
+    def _uid(self) -> str:
+        for key in ("uid", "user_id"):
+            val = str(self.auth.get(key) or self.opts.get(key) or "").strip()
+            if val:
+                return val
+        return ""
+
     def _build(self):
-        """按当前 opts 重建 cloud / tunnel 实例（不连接）。"""
+        """按当前 opts 重建 cloud / tunnel / cert 实例（不连接）。"""
         if not self._has_account():
             self.cloud = None
             self.tunnel = None
+            self.cert = None
             self.dav = None
             return
         self.cloud = CloudClient(self.opts["ssecurity"], self.opts["cuser"], self.opts["service_token"])
+        uid = self._uid()
         if self.opts.get("did"):
             self.tunnel = NasTunnel(
                 NATIVE_DIR,
@@ -136,6 +153,10 @@ class Gateway:
                 self.opts.get("model") or "xiaomi.station.rp05",
                 LOG_PATH,
             )
+        if uid and self.opts.get("did"):
+            self.cert = DeviceCert(self.cloud, uid, str(self.opts["did"]), DATA_DIR)
+        else:
+            self.cert = None
 
     def discover(self) -> dict | None:
         """拉设备列表，自动定 did / model。"""
@@ -179,7 +200,10 @@ class Gateway:
                     self.opts["model"] = dev.get("model") or self.opts.get("model")
                     self.auth["did"] = self.opts["did"]
                     self.auth["model"] = self.opts["model"]
-                    LOGGER.info("发现设备 did=%s model=%s", self.opts["did"], self.opts["model"])
+                    if dev.get("uid"):
+                        self.auth["uid"] = str(dev.get("uid"))
+                    LOGGER.info("发现设备 did=%s model=%s uid=%s",
+                                self.opts["did"], self.opts["model"], self.auth.get("uid"))
                     self._build()
             except Exception as exc:
                 LOGGER.warning("自动发现设备失败（沿用配置的 did）: %s", exc)
@@ -206,6 +230,81 @@ class Gateway:
             LOGGER.error("登录后重连失败: %s", exc)
 
     # ---------- 连接 ----------
+    def _fetch_device_dav(self) -> dict:
+        """从设备控制口（隧道 443 + 客户端证书）读 WebDAV 账号口令。
+
+        实测（2026-12 真机）：POST /cgi-bin/luci/filemgr/get_pool_info
+        -> {"code":0,...,"data":{"webDAV":{"username":"u<uid>","password":"<随机串>",...}}}
+        443 的 nginx 强制客户端证书，所以先确保有一张有效证书（cert.py 自动签发/续期）。
+        """
+        if self.tunnel is None:
+            raise RuntimeError("隧道尚未建立")
+        if self.cert is None:
+            raise RuntimeError("缺少 uid，无法申请设备证书（请重新扫码登录）")
+        port = self.tunnel.port(DEVICE_LUCI_PORT)
+        if not port:
+            port = self.tunnel.wait_ports([DEVICE_LUCI_PORT], timeout=180)[DEVICE_LUCI_PORT]
+        cert_path, key_path = self.cert.ensure()
+
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE      # 隧道口是设备自签证书
+        ctx.load_cert_chain(cert_path, key_path)
+
+        conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=25, context=ctx)
+        try:
+            conn.request(
+                "POST",
+                POOL_INFO_PATH,
+                body=b"{}",
+                headers={"Content-Type": "application/json", "Content-Length": "2"},
+            )
+            resp = conn.getresponse()
+            raw = resp.read()
+            status = resp.status
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        if status != 200:
+            raise RuntimeError("设备控制口返回 HTTP %s" % status)
+        try:
+            payload = json.loads(raw)
+        except Exception:
+            raise RuntimeError("设备控制口应答不是 JSON: %r" % raw[:120])
+        dav = ((payload.get("data") or {}).get("webDAV")) or {}
+        user = str(dav.get("username") or "").strip()
+        password = str(dav.get("password") or "").strip()
+        if not user or not password:
+            raise RuntimeError("设备控制口没有返回 WebDAV 账号口令: %r" % payload)
+        LOGGER.info("已从设备读取 WebDAV 账号：%s（口令 %d 位）", user, len(password))
+        return {
+            "user": user,
+            "password": password,
+            "port": dav.get("port") or DEVICE_DAV_PORT,
+            "alias_root": dav.get("alias_root") or "",
+        }
+
+    def _resolve_device_dav(self) -> dict:
+        """优先自动读取，失败时回退到上次缓存的凭据。"""
+        err = None
+        try:
+            cred = self._fetch_device_dav()
+            if (cred["user"], cred["password"]) != (
+                load_device_dav().get("user"), load_device_dav().get("password")
+            ):
+                save_device_dav(cred["user"], cred["password"])
+            return cred
+        except Exception as exc:
+            err = exc
+            LOGGER.warning("自动读取设备口令失败: %s", exc)
+        cached = load_device_dav()
+        if cached:
+            LOGGER.info("改用上次缓存的设备口令（user=%s）", cached.get("user"))
+            return cached
+        raise RuntimeError("无法获取设备访问口令：%s" % err)
+
     def connect(self):
         if not self._has_account():
             raise RuntimeError("尚未绑定小米账号，请先扫码登录")
@@ -217,12 +316,11 @@ class Gateway:
                 raise RuntimeError("还不知道设备 did：请扫码登录以自动发现设备")
             self.tunnel.drop_ports()
             self.tunnel.connect()
-        # 桥进程自己会反复 axon_portmap，直到 P2P 打洞成功（实测 20~90s）
-        port = self.tunnel.wait_port(DEVICE_DAV_PORT, timeout=300)
+        # 桥进程自己会反复 axon_portmap，直到 P2P 打洞成功（实测 20~90s）；一次隧道映射 443 + 5000
+        ports = self.tunnel.wait_ports(timeout=300)
+        port = ports.get(DEVICE_DAV_PORT) or self.tunnel.port(DEVICE_DAV_PORT)
         self.local_port = port
-        cred = load_device_dav()
-        if not cred:
-            raise RuntimeError("尚未填写设备访问口令：请在面板里填一次")
+        cred = self._resolve_device_dav()
         self.dav = DavClient(port, cred["user"], cred["password"])
         self.dav.listdir(ROOT_PATH)  # 探活
         LOGGER.info("设备就绪：WebDAV 127.0.0.1:%d，根目录 %s", port, ROOT_PATH)
@@ -284,18 +382,17 @@ class Gateway:
             state = self.tunnel.state
         else:
             state = "need_login" if need_login else "no_device"
-        if not need_login and not cred:
-            state = "need_device_dav"
         return {
             "state": state,
             "need_login": need_login,
-            "need_device_dav": (not need_login) and (not cred),
+            "need_device_dav": False,      # 口令自动获取，永远不需要用户手填
             "device_dav_user": cred.get("user") or "",
             "ready": self.dav is not None,
             "dav_port": self.local_port,
             "root_path": ROOT_PATH,
             "did": self.opts.get("did"),
             "model": self.opts.get("model"),
+            "cert": self.cert.info() if self.cert is not None else None,
             "account": {
                 "cuser": self.opts.get("cuser"),
                 "nick": self.auth.get("nick") or "",

@@ -1,7 +1,7 @@
 name: 小米智能存储网关
-version: "0.6.0"
+version: "0.7.0"
 slug: "xiaomi-nas"
-description: 用小米 P2P 隧道把小米智能存储 NAS 接进 Home Assistant：侧边栏文件管理器（浏览/上传/下载/在线编辑）+ WebDAV + HTTP 接口，无需局域网、无需开电脑客户端。装好只需设一个面板密码，扫码绑定小米账号，再按提示填一次设备访问口令
+description: 用小米 P2P 隧道把小米智能存储 NAS 接进 Home Assistant：侧边栏文件管理器（浏览/上传/下载/在线编辑）+ WebDAV + HTTP 接口，无需局域网、无需开电脑客户端。装好只需设一个面板密码、扫码绑定小米账号，设备口令由加载项自动读取，不用手填
 url: https://github.com/shaonianzhentan/hass-apps/tree/main/apps/xiaomi-nas
 arch:
   - aarch64
@@ -15,8 +15,9 @@ panel_icon: mdi:nas
 panel_title: 小米存储
 watchdog: "tcp://[HOST]:[PORT:8109]"
 # 配置只有面板账号密码两项。
-# 小米账号（cuser / service_token / ssecurity / did / model）靠扫码自动获取，写 /data/nas-auth.json；
-# 设备访问口令（设备 WebDAV 的 u<uid> + 口令）由面板引导填一次，写 /data/device-dav.json；
+# 小米账号（cuser / service_token / ssecurity / did / model / uid）靠扫码自动获取，写 /data/nas-auth.json；
+# 设备 WebDAV 口令不再需要人填：加载项自签客户端证书（/data/central/，约 21 天自动续期），
+#   走隧道 443 的 /cgi-bin/luci/filemgr/get_pool_info 自动读出来，缓存在 /data/device-dav.json；
 # 数据根 /pool0/data、WebDAV 端口 5005、绑定 127.0.0.1、日志级别全部在代码里写死。
 options:
   auth_user: "admin"

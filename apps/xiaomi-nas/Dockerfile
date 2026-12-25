@@ -6,7 +6,8 @@ ARG BUILD_ARCH=aarch64
 RUN test "${BUILD_ARCH}" = "aarch64" || { echo "xiaomi-nas 仅支持 aarch64（当前 ${BUILD_ARCH}）" >&2; exit 1; }
 
 # python3 跑业务层；curl 只在构建期取厂商二进制用
-RUN apk add --no-cache python3 tzdata ca-certificates curl
+# openssl 用来生成 Ed25519 密钥对/CSR 并读取证书到期时间（见 app/cert.py）
+RUN apk add --no-cache python3 tzdata ca-certificates curl openssl
 
 # 厂商二进制不进仓库，构建时从 Release 附件取；sha256 对不上就中断
 ARG NATIVE_BASE_URL=https://github.com/shaonianzhentan/hass-apps/releases/download/xiaomi-nas-native-1.0.10.531

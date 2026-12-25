@@ -12,11 +12,15 @@
  *     -> talk() 把 "path\nbody" 发给 python 的 RPC 服务（127.0.0.1:<rpc_port>）
  *     -> python 用已登录的小米账号签名请求云端，把 JSON 应答写回
  *     -> 这里调 axon_rpc_process() 回灌给 SDK
- *   SDK 打洞成功后 axon_portmap(handle, NULL, 5000) 拿到本机回环端口，
- *     把 {state,port} 写进 status 文件供 python 轮询。
+ *   SDK 打洞成功后 axon_portmap(handle, NULL, <dev_port>) 拿到本机回环端口，
+ *     把 {state,port,ports:{<dev_port>:<local_port>}} 写进 status 文件供 python 轮询。
+ *
+ * 多端口：设备上需要同时访问两个口（5000 = WebDAV 数据，443 = LuCI 控制口，
+ * 用来读 WebDAV 口令）。同一个 handle 上可以多次 portmap，所以 dev_port 支持
+ * 逗号分隔的列表，例如 "443,5000"。
  *
  * 编译：见同目录 build.sh（NDK r26d, aarch64-linux-android29-clang）
- * 运行：/system/bin/linker64 /opt/native/axon_bridge <did> <model> <rpc_port> [dev_port] [status] [log]
+ * 运行：/system/bin/linker64 /opt/native/axon_bridge <did> <model> <rpc_port> [dev_ports] [status] [log]
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,12 +45,16 @@ typedef int (*rpcproc_t)(void *, const char *, unsigned short);
 #define REPLY_MAX (256 * 1024)
 #define PORTMAP_TRIES 150   /* 150 * 2s = 300s，P2P 打洞实测 20~90s */
 
+#define MAX_PORTS 8
+
 static rpcproc_t g_rpcproc = NULL;
 static volatile int g_state = 0;
-static volatile int g_port = 0;
+static volatile int g_port = 0;              /* 第一个映射成功的本机端口（兼容旧字段） */
 static volatile sig_atomic_t g_stop = 0;
 static int g_rpc_port = 39001;
-static int g_dev_port = 5000;
+static int g_nports = 1;
+static int g_dev_ports[MAX_PORTS] = {5000};
+static volatile int g_local_ports[MAX_PORTS] = {0};
 static char g_status[512] = "/data/axon-status.json";
 
 static void on_signal(int sig) { (void)sig; g_stop = 1; }
@@ -54,11 +62,20 @@ static void on_signal(int sig) { (void)sig; g_stop = 1; }
 /* 原子写状态文件：先写 .tmp 再 rename，python 侧不会读到半截 JSON */
 static void write_status(void) {
     char tmp[600];
+    char map[256];
+    int off = 0;
+    map[0] = 0;
+    for (int i = 0; i < g_nports; i++) {
+        if (g_local_ports[i] <= 0) continue;
+        off += snprintf(map + off, sizeof map - off, "%s\"%d\":%d",
+                        off ? "," : "", g_dev_ports[i], g_local_ports[i]);
+        if (off >= (int)sizeof map - 32) break;
+    }
     snprintf(tmp, sizeof tmp, "%s.tmp", g_status);
     FILE *f = fopen(tmp, "w");
     if (!f) return;
-    fprintf(f, "{\"state\":%d,\"port\":%d,\"pid\":%d,\"ts\":%ld}\n",
-            g_state, g_port, (int)getpid(), (long)time(NULL));
+    fprintf(f, "{\"state\":%d,\"port\":%d,\"ports\":{%s},\"pid\":%d,\"ts\":%ld}\n",
+            g_state, g_port, map, (int)getpid(), (long)time(NULL));
     fclose(f);
     rename(tmp, g_status);
 }
@@ -129,13 +146,33 @@ static int my_state(int s) {
 
 int main(int argc, char **argv) {
     if (argc < 4) {
-        fprintf(stderr, "usage: axon_bridge <did> <model> <rpc_port> [dev_port] [status] [log]\n");
+        fprintf(stderr, "usage: axon_bridge <did> <model> <rpc_port> [dev_ports] [status] [log]\n");
         return 64;
     }
     const char *did = argv[1];
     const char *model = argv[2];
     g_rpc_port = atoi(argv[3]);
-    if (argc > 4) g_dev_port = atoi(argv[4]);
+    if (argc > 4) {
+        /* 逗号分隔的设备端口列表，例如 "443,5000" */
+        char buf[128];
+        snprintf(buf, sizeof buf, "%s", argv[4]);
+        g_nports = 0;
+        for (char *p = buf; p && *p && g_nports < MAX_PORTS; ) {
+            char *comma = strchr(p, ',');
+            if (comma) *comma = 0;
+            int v = atoi(p);
+            if (v > 0 && v < 65536) {
+                g_dev_ports[g_nports] = v;
+                g_local_ports[g_nports] = 0;
+                g_nports++;
+            }
+            p = comma ? comma + 1 : NULL;
+        }
+        if (g_nports == 0) {
+            g_dev_ports[0] = 5000;
+            g_nports = 1;
+        }
+    }
     if (argc > 5) snprintf(g_status, sizeof g_status, "%s", argv[5]);
     const char *log_path = argc > 6 ? argv[6] : "/data/axon.log";
 
@@ -173,23 +210,32 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    /* 打洞就绪前 portmap 只会返回 <=0，靠重试等；state 不可靠（实测恒为 0） */
-    int lp = 0;
+    /* 打洞就绪前 portmap 只会返回 <=0，靠重试等；state 不可靠（实测恒为 0）。
+     * 每轮把所有端口都试一次，全部映射成功才退出循环。 */
     for (int i = 0; i < PORTMAP_TRIES && !g_stop; i++) {
-        lp = portmap(handle, NULL, g_dev_port);
-        if (lp > 0) {
-            fprintf(stderr, "[bridge] portmap %d -> 127.0.0.1:%d (try %d)\n", g_dev_port, lp, i);
-            break;
+        int pending = 0;
+        for (int k = 0; k < g_nports; k++) {
+            if (g_local_ports[k] > 0) continue;
+            int lp = portmap(handle, NULL, g_dev_ports[k]);
+            if (lp > 0) {
+                g_local_ports[k] = lp;
+                if (g_port <= 0) g_port = lp;
+                fprintf(stderr, "[bridge] portmap %d -> 127.0.0.1:%d (try %d)\n", g_dev_ports[k], lp, i);
+                write_status();
+            } else {
+                pending++;
+            }
         }
+        if (pending == 0) break;
         sleep(2);
     }
-    if (lp > 0) {
-        g_port = lp;
-        write_status();
-    } else {
-        fprintf(stderr, "[bridge] portmap 超时（%ds）\n", PORTMAP_TRIES * 2);
-        write_status();
+    {
+        int pending = 0;
+        for (int k = 0; k < g_nports; k++) if (g_local_ports[k] <= 0) pending++;
+        if (pending > 0)
+            fprintf(stderr, "[bridge] 还有 %d 个端口映射超时（%ds）\n", pending, PORTMAP_TRIES * 2);
     }
+    write_status();
 
     /* SDK 必须常驻：进程一退隧道就断 */
     while (!g_stop) {

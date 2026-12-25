@@ -26,6 +26,9 @@ LOGGER = logging.getLogger("tunnel")
 BRIDGE_NAME = "axon_bridge"
 BIONIC_LINKER = "/system/bin/linker64"
 RPC_PATH = "/nas/miss_get_vendor"
+DEV_PORT_DAV = 5000      # 设备 WebDAV 数据口
+DEV_PORT_LUCI = 443      # 设备 LuCI 控制口（读 WebDAV 口令用，要客户端证书）
+DEVICE_PORTS = (DEV_PORT_LUCI, DEV_PORT_DAV)
 
 
 class NasTunnel:
@@ -138,7 +141,7 @@ class NasTunnel:
             str(self.did),
             str(self.model),
             str(self.rpc_port),
-            "5000",
+            ",".join(str(p) for p in DEVICE_PORTS),
             self.status_path,
             self.log_path,
         ]
@@ -178,22 +181,59 @@ class NasTunnel:
         self._start_rpc()
         self._spawn()
 
-    def wait_port(self, device_port: int = 5000, timeout: float = 300.0) -> int:
-        """等桥进程把 axon_portmap 出来的本机端口写进 status 文件。"""
+    def _read_ports(self) -> dict:
+        """把 status 文件里的端口映射读成 {设备端口: 本机端口}。"""
+        st = self._read_status()
+        raw = st.get("ports") or {}
+        out = {}
+        if isinstance(raw, dict):
+            for key, val in raw.items():
+                try:
+                    dev, local = int(key), int(val)
+                except (TypeError, ValueError):
+                    continue
+                if local > 0:
+                    out[dev] = local
+        if not out and st.get("port"):
+            # 兼容旧格式（单端口，只写一个 port 字段）
+            try:
+                out[DEV_PORT_DAV] = int(st["port"])
+            except (TypeError, ValueError):
+                pass
+        return out
+
+    def wait_ports(self, device_ports=None, timeout: float = 300.0) -> dict:
+        """等桥进程把要用的设备端口都 portmap 出来（443 + 5000，一次隧道两条）。"""
+        want = list(device_ports or DEVICE_PORTS)
         deadline = time.time() + timeout
         while time.time() < deadline:
-            st = self._read_status()
-            port = int(st.get("port") or 0) if st else 0
-            if port > 0:
-                self.ports[device_port] = port
-                LOGGER.info("端口映射 %d -> 127.0.0.1:%d（state=%s）", device_port, port, st.get("state"))
-                return port
+            ports = self._read_ports()
+            self.ports.update(ports)
+            if all(p in ports for p in want):
+                LOGGER.info(
+                    "端口映射就绪：%s",
+                    "，".join("%d->127.0.0.1:%d" % (p, ports[p]) for p in want),
+                )
+                return ports
             if self.proc is not None and self.proc.poll() is not None:
                 raise RuntimeError(
                     "桥进程已退出（code=%s），详见 %s" % (self.proc.returncode, self.log_path)
                 )
             time.sleep(0.5)
         raise RuntimeError("等待端口映射超时（%ds），详见 %s" % (int(timeout), self.log_path))
+
+    def wait_port(self, device_port: int = DEV_PORT_DAV, timeout: float = 300.0) -> int:
+        """只等一个端口（保留旧接口）。"""
+        return self.wait_ports([device_port], timeout)[device_port]
+
+    def port(self, device_port: int) -> int:
+        """已映射好的本机端口，没有就返回 0。"""
+        cached = self.ports.get(device_port)
+        if cached:
+            return cached
+        ports = self._read_ports()
+        self.ports.update(ports)
+        return self.ports.get(device_port, 0)
 
     def wait_ready(self, timeout: float = 90.0, min_state: int = 3) -> bool:
         """等 SDK 报就绪状态。实测 libaxon 的 state 常年是 0，仅作参考。"""

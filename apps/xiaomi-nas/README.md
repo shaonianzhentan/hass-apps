@@ -22,8 +22,17 @@ HA 加载项(arm64 Linux 容器, host_network)
   └─ 桥进程 axon_bridge（bionic，独立进程，通过 /system/bin/linker64 跑）
        ├─ dlopen /system/lib64/libaxon.so（小米 P2P SDK，arm64）
        ├─ axon_connect → 云端授权 → CS2 中继 + P2P 打洞
-       └─ axon_portmap(5000) → 本机 127.0.0.1:<随机端口>，写进 /data/axon-status.json
+       └─ axon_portmap(443) + axon_portmap(5000) → 两个本机 127.0.0.1:<随机端口>
+          写进 /data/axon-status.json 的 {"ports":{"443":…,"5000":…}}
 ```
+
+一条隧道同时映射两个设备端口，各有分工：
+
+| 设备端口 | 用途 | 鉴权 |
+|---|---|---|
+| 5000 | WebDAV 数据通道（列表/上传/下载） | Basic（`u<uid>` + 设备口令） |
+| 443 | LuCI 控制口，只用来读上面那个口令 | **mTLS 客户端证书**（加载项自签，见下） |
+
 
 **为什么 SDK 必须单独起进程**：`libaxon.so` 是 Android arm64 二进制，依赖 bionic 的
 `libc/libdl/libm`。直接塞进 musl 的 python3 会在 `axon_set_log_path` 段错误——两者
@@ -39,7 +48,7 @@ SDK 与厂商库一起放 `/system/lib64`，跟容器自己的 musl 完全隔离
 | WebDAV 路径 | **必须带 `/pool0/data/` 前缀**；请求根 `/` 一律返回 451（nginx，非标准 WebDAV 根） |
 | 隧道 | `axon_portmap` 出来的本机端口直连即可；`state` 常年为 0，**不能拿它当就绪信号**，靠重试 portmap |
 | 打洞耗时 | 冷启动 20~90 s；刚连过则几秒内复用 |
-| 设备 443 | 是 luci JSON API，需要 mTLS 证书（本加载项不依赖） |
+| 设备 443 | 是 luci JSON API，强制 mTLS（`ssl_verify_client`），**无证书一律 400**；带了证书才通 |
 | 锁 | 设备**真支持** `LOCK/UNLOCK`，返回 `Lock-Token`；但它把超时压成 60 秒，反代里改写成 3600 |
 | MOVE/COPY | `Destination` 必须是**绝对 URL**，相对路径直接 404；反代统一改写 |
 | 吞吐 | 20 MB 上传 ≈ 2–3 s（~9 MB/s），下载 ≈ 3–4 s（~6 MB/s）；瓶颈是小米中继带宽 |
@@ -58,7 +67,7 @@ SDK 与厂商库一起放 `/system/lib64`，跟容器自己的 musl 完全隔离
 | 项 | 从哪来 |
 |---|---|
 | `cuser` / `service_token` / `ssecurity` / `did` / `model` | 扫码绑定后写 `/data/nas-auth.json` |
-| 设备访问口令（`u<uid>` + 设备生成串） | 面板里引导填**一次**，写 `/data/device-dav.json` |
+| 设备访问口令（`u<uid>` + 设备生成串） | **自动读取**：走 443 读 `data.webDAV`，缓存到 `/data/device-dav.json` |
 | 数据根 `/pool0/data`、设备 WebDAV 端口 `5000`、本地反代 `127.0.0.1:5005`、日志级别 | 代码常量 |
 
 > 小米账号的 `cuser` / `service_token` / `ssecurity` / `did` / `model` 都不在配置里出现，全部由扫码写入 `/data/nas-auth.json`。
@@ -90,6 +99,24 @@ SDK 与厂商库一起放 `/system/lib64`，跟容器自己的 musl 完全隔离
 | GET | `/api/account/qr` | `{state: idle/wait/scanned/ok/expired/error, message}` |
 | DELETE | `/api/account/qr` | 取消当前扫码 |
 | GET | `/api/account` | 当前账号与设备状态（同 `/api/health`） |
+
+## 设备口令是自动读出来的
+
+设备 WebDAV 的账号是 `u<uid>`，口令是设备生成的随机串，不是小米账号密码、也不是面板密码。
+它只能从设备 443 控制口的 `POST /cgi-bin/luci/filemgr/get_pool_info`（返回 `data.webDAV`）拿到，
+而这个口强制客户端证书。加载项把整条链路都做完了，用户侧零操作：
+
+1. **本地生成密钥对 + CSR**：Ed25519，subject `C=CN, O=Mijia Device, CN=nas.<uid>.<sha1(did)>.2`
+2. **云端签发**：`GET https://nas.api.mijia.tech/app/nas/get_user_cert`，参数 `{"csr": "<base64 PEM>"}`，
+   用已登录小米账号的 `cuser` / `serviceToken` / `ssecurity` 签名（同一套签名见 `app/cloud.py`），
+   云端用 `MIOT CENTRAL GATEWAY` 的 CA 签回来，有效期约 **21 天**，私钥始终留在本地
+3. **落盘**：`/data/central/{cert.pem,key.pem,meta.json}`（key 权限 600）
+4. **读口令**：隧道 443 + 这张证书 → `get_pool_info` → `data.webDAV.username/password`
+5. **缓存**：写 `/data/device-dav.json`，证书/控制口临时不通时用它兜底
+6. **续期**：每次连接前检查到期时间，**剩余不足 7 天自动重签**（一次约 0.2 s）；uid/did 变了也会重签
+
+> 签发只认账号态，跟桌面客户端无关：装好加载项、扫码一次，之后证书和口令全自动。
+> 这也是为什么面板上不会再出现「填写设备访问口令」。
 
 ## 侧边栏面板
 
@@ -149,7 +176,7 @@ net use Z: http://<HA地址>:5005/pool0/data /user:<auth_user> <auth_password>
 
 - **仅 aarch64**：`libaxon.so` 只有 arm64 版本。amd64 需要另找 x86_64 的 SDK。
 - **登录态会过期**：`service_token` 失效后，面板会提示「设备未就绪」，重新扫码一次即可；凭证在 `/data/nas-auth.json`，不用改配置。
-- **设备 DAV 口令**：仍需手工填 `dav_user` / `dav_password`（`u<uid>` + 设备生成的 WebDAV 口令，可从 `POST /cgi-bin/luci/filemgr/get_pool_info` 的 `data.webDAV` 取，需要 21 天有效的客户端证书）；扫码只解决账号态，不解出 DAV 口令。
+- **设备 DAV 口令**：不用手填，加载项自己申请客户端证书并从 443 读出（见上一节）。只有连续读不到时才会退回用上次缓存的口令。
 - **WebDAV 走的是 http**：设备 5000 端口本身没有 TLS，客户端到加载项这段也没 TLS。要在公网用，必须由外层反代（HA 的 https 入口）终结 TLS。
 - **目录删除**：设备端不支持递归删除非空目录，删之前先清空。
 - **面板下载目录**：浏览器端不打包 zip，选目录下载会提示不支持；目录里的文件可以逐个下载（WebDAV 侧不受影响）。
