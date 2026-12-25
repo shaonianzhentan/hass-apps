@@ -1,0 +1,153 @@
+# 小米智能存储网关（Home Assistant 加载项）
+
+把小米智能存储 NAS 的**文件列表 / 上传 / 下载**接进 Home Assistant。
+走小米官方 P2P（miss/CS2）隧道，**不需要局域网、不需要家里电脑常开客户端、不需要端口映射**。
+
+装好之后有三处入口，**用的是同一套用户名 + 密码**（加载项配置里的 `auth_user` / `auth_password`）：
+
+| 入口 | 位置 | 用途 |
+|---|---|---|
+| 侧边栏面板 | HA 侧边栏「小米存储」（Ingress，`:8109`） | 图形化浏览 / 上传 / 下载 / 在线编辑 / 预览 / 重命名 / 删除 |
+| HTTP 接口 | `:8109/api/*` | 给插件、automation、RESTful 用 |
+| WebDAV | `:5005` | 给 Windows 映射、Infuse、文件管理器用 |
+
+面板打开后是一张登录卡片（用户名默认 `admin` + 密码），验证通过才进文件界面；浏览器会记住凭据，下次直接进。**本机访问也不豁免**。
+
+## 它怎么工作的
+
+```
+HA 加载项(arm64 Linux 容器, host_network)
+  └─ python3
+      ├─ libaxon.so（小米 P2P SDK，arm64，二进制打补丁后可在 musl 上跑）
+      │    ├─ axon_connect → 云端 /nas/miss_get_vendor 拿授权 → state=3
+      │    └─ axon_portmap(5000) → 本机 127.0.0.1:<随机端口>
+      ├─ 侧边栏面板 :8109（登陆页 + 文件管理器 + RESTful）
+      └─ WebDAV 反代 :5005  → https://127.0.0.1:<端口>/pool0/data
+```
+
+关键事实（真机实测，2026-12）：
+
+| 环节 | 结论 |
+|---|---|
+| 设备文件通道 | 设备 **5000 端口 WebDAV**（`DAV: 1,2`），只要 Basic 鉴权，**不需要客户端证书** |
+| 隧道 | `axon_portmap` 出来的本机端口直连即可；设备 443 端口是 luci JSON API，需要 mTLS 证书（本加载项不依赖） |
+| 锁 | 设备**真支持** `LOCK/UNLOCK`，返回 `Lock-Token`；但它把超时压成 60 秒，反代里改写成 3600 |
+| MOVE/COPY | `Destination` 必须是**绝对 URL**，相对路径直接 404；反代统一改写 |
+| 吞吐 | 20 MB 上传 ≈ 2–3 s（~9 MB/s），下载 ≈ 3–4 s（~6 MB/s），经加载项约 6 / 4 MB/s；瓶颈是小米中继带宽 |
+
+## 配置项
+
+| 键 | 说明 |
+|---|---|
+| `did` | 设备 ID（**可留空**：扫码后自动发现并写入 `/data/nas-auth.json`） |
+| `model` | 设备型号，如 `xiaomi.station.rp05`（同样可留空，自动填） |
+| `cuser` / `service_token` / `ssecurity` | 小米账号在 NAS 服务上的登录态，**推荐留空用扫码**；填了也能用，扫码会覆盖 |
+| `dav_user` / `dav_password` | **设备侧** WebDAV 账号，只在加载项内部使用，客户端看不到 |
+| `root_path` | 数据根，默认 `/pool0/data` |
+| `auth_user` | 面板 / 接口 / WebDAV 共用的用户名，默认 `admin` |
+| `auth_password` | 共用的密码，**留空则面板与两个入口都无法使用**，必须设 |
+| `webdav_bind` | WebDAV 监听地址，默认 `127.0.0.1`（只给本机/插件用）；要给局域网设备挂载就改 `0.0.0.0` |
+| `webdav_port` | WebDAV 端口，默认 `5005` |
+| `log_level` | `trace/debug/info/warn/error` |
+
+> 面板、HTTP 接口、WebDAV 三处都按 Basic 校验同一套账号密码，面板登录错 5 次同样会被封 5 分钟。
+
+## 扫码绑定小米账号
+
+不用手抄 `cuser` / `service_token` / `ssecurity`。界面是两段式：**先登录面板，登录后才谈绑定**。
+
+1. 打开侧边栏「小米存储」，用 `auth_user` / `auth_password` 登录
+2. 登录通过后检查绑定状态：
+   - 没绑定 → 停在「绑定小米账号」页，自动出二维码
+   - 已绑定 → 直接进文件管理器
+3. 手机上的**米家 / 小米账号 App** 扫码并确认
+4. 二维码位置变对勾 + 「绑定成功，正在连接设备…」，隧道连上后自动进文件管理器
+5. 之后每次打开只需面板密码；要换号点绑定页/看板上的「退出登录」回登录页
+
+如果账号已绑定但设备一时没连上，会停在「正在连接设备」页，可以点「重新检查」重试。
+
+背后做的事：`serviceLogin(sid=nas_client)` → `longPolling/loginUrl` 取二维码 → 长轮询到确认 → 跟随 `sts` 拿 `serviceToken`（`ssecurity` 在确认响应里）→ 打 `/nas/v2/home/device_list_page` 自动发现 `did` / `model` → 全部写入 `/data/nas-auth.json`（权限 600）→ 立即重连隧道。
+
+凭证落盘后重启加载项也会自动复用，不需要重扫；`service_token` 失效时重新扫一次即可。
+
+相关接口（同样要 Basic 认证）：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/account/qr` | 生成二维码，返回 `{qr: "data:image/png;base64,…", expires_in}` |
+| GET | `/api/account/qr` | `{state: idle/wait/scanned/ok/expired/error, message}` |
+| DELETE | `/api/account/qr` | 取消当前扫码 |
+| GET | `/api/account` | 当前账号与设备状态（同 `/api/health`） |
+
+## 侧边栏面板
+
+从 HA 侧边栏点「小米存储」进入，界面是文件管理器形态：
+
+- 顶栏：新建文件、新建文件夹、平铺/列表切换、显示大小与时间、刷新、上传队列
+- 面包屑导航 + 搜索框（按名称过滤当前目录）
+- 网格或列表视图，支持拖拽上传、右键菜单（打开 / 编辑 / 预览 / 下载 / 重命名 / 删除 / 信息）
+- 文本文件在线编辑：语法高亮、行号、格式化、语法体检、保存
+- 图片 / 视频预览：适应窗口 / 原始大小 / 上一张下一张
+- 中文界面（内置语言包，不依赖 HA 的集成翻译）
+
+## HTTP 接口
+
+所有请求都要 `Authorization: Basic base64(auth_user:auth_password)`。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/health` | `{ok, state, dav_port, root_path, did, error}` |
+| GET | `/api/list?path=/我的照片` | `{ok, path, items:[{name,path,is_dir,size,modified}]}` |
+| GET | `/api/file?path=/a.iso` | 二进制下载，支持 `Range` → 206 |
+| GET | `/api/text?path=/a.txt` | 取文本内容（≤ 2 MB，UTF-8 失败回落 gb18030） |
+| PUT | `/api/text?path=/a.txt` | 写回文本，body 为 UTF-8 文本 |
+| PUT | `/api/upload?path=/a.txt` | body 即文件，**必须带 `Content-Length`** |
+| DELETE | `/api/file?path=/a.txt` | 删除文件 / 空目录 |
+| POST | `/api/mkdir` | JSON `{"path":"/新目录"}` |
+| POST | `/api/move` | JSON `{"from":"/a.txt","to":"/dir/b.txt"}` |
+
+面板页面与静态资源（`/`、`/static/*`）不校验密码，它们只是空壳，数据全在 `/api/*` 后面。
+
+### 调用示例
+
+```bash
+curl -u admin:你的密码 "http://127.0.0.1:8109/api/list?path=/pool0/data"
+curl -u admin:你的密码 -T big.iso "http://127.0.0.1:8109/api/upload?path=/pool0/data/我的文档/big.iso"
+curl -u admin:你的密码 "http://127.0.0.1:8109/api/file?path=/pool0/data/我的文档/big.iso" -o big.iso
+```
+
+## WebDAV 挂载
+
+地址：`http://<HA地址>:5005/pool0/data/`，用户名密码填 `auth_user` / `auth_password`。
+
+**macOS Finder**：前往 → 连接服务器 → `http://<HA地址>:5005/pool0/data`
+
+**Windows**（系统默认禁止 http 上的 Basic 认证，需要先放开）：
+
+```bat
+reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings\BasicAuthLevel /t REG_DWORD /d 2 /f
+net use Z: http://<HA地址>:5005/pool0/data /user:<auth_user> <auth_password>
+```
+
+`<HA地址>` 在 `webdav_bind=127.0.0.1` 时只能是 `127.0.0.1`；要给局域网其它设备用，先把 `webdav_bind` 改成 `0.0.0.0`，再用防火墙限制来源。
+
+**Infuse / 群晖 / 手机文件管理器**：选 WebDAV，地址填 `http://<HA地址>:5005`，路径 `/pool0/data`，再填账号密码。
+
+## 已知限制
+
+- **仅 aarch64**：`libaxon.so` 只有 arm64 版本。amd64 需要另找 x86_64 的 SDK。
+- **登录态会过期**：`service_token` 失效后，面板会提示「设备未就绪」，重新扫码一次即可；凭证在 `/data/nas-auth.json`，不用改配置。
+- **设备 DAV 口令**：仍需手工填 `dav_user` / `dav_password`（`u<uid>` + 设备生成的 WebDAV 口令，可从 `POST /cgi-bin/luci/filemgr/get_pool_info` 的 `data.webDAV` 取，需要 21 天有效的客户端证书）；扫码只解决账号态，不解出 DAV 口令。
+- **WebDAV 走的是 http**：设备 5000 端口本身没有 TLS，客户端到加载项这段也没 TLS。要在公网用，必须由外层反代（HA 的 https 入口）终结 TLS。
+- **目录删除**：设备端不支持递归删除非空目录，删之前先清空。
+- **面板下载目录**：浏览器端不打包 zip，选目录下载会提示不支持；目录里的文件可以逐个下载（WebDAV 侧不受影响）。
+- **二进制来源**：`native/libaxon.so`、`native/libsodium.so` 取自小米官方 Android 客户端 APK（1.0.10.531）的 arm64 目录，**不进本仓库**（公开仓库不放厂商二进制）。自用构建时把这两个 `.so` 放到 `native/` 下，并用 `native/patch_chk.py` 为 musl 运行环境打 stack-chk 补丁。
+
+## 构建
+
+仓库根目录已有 CI（`.github/workflows/build.yml`）按 `apps/*` 自动构建 `ghcr.io/shaonianzhentan/aarch64-xiaomi-nas`。
+本地手工构建：
+
+```bash
+docker build --build-arg BUILD_FROM=ghcr.io/home-assistant/aarch64-base:3.20 -t xiaomi-nas apps/xiaomi-nas
+```

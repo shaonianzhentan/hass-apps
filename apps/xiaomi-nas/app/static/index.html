@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<base href="./">
+<title>小米存储</title>
+<style>
+  :root {
+    --bg: #f4f5f7;
+    --surface: #ffffff;
+    --text: #1f2328;
+    --sub: #6b7280;
+    --line: #e3e6ea;
+    --accent: #03a9f4;
+    --accent-ink: #ffffff;
+    --danger: #e5484d;
+    --shadow: 0 8px 32px rgba(15, 23, 42, .10), 0 2px 8px rgba(15, 23, 42, .06);
+    --radius: 14px;
+    /* Home Assistant 主题变量（供复用组件内部样式使用） */
+    --primary-color: #03a9f4;
+    --primary-text-color: #212121;
+    --secondary-text-color: #727272;
+    --divider-color: rgba(0, 0, 0, .12);
+    --card-background-color: #ffffff;
+    --primary-background-color: #fafafa;
+    --secondary-background-color: rgba(127, 127, 127, .12);
+    --text-primary-color: #ffffff;
+    --error-color: #db4437;
+    --app-header-background-color: #ffffff;
+    --app-header-text-color: #212121;
+    --sidebar-background-color: #fafafa;
+    --sidebar-text-color: #212121;
+    --state-icon-color: #727272;
+    --sidebar-selected-icon-color: #03a9f4;
+    --rgb-primary-color: 3, 169, 244;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111214;
+      --surface: #1b1d21;
+      --text: #e8eaed;
+      --sub: #9aa0a6;
+      --line: rgba(255, 255, 255, .12);
+      --shadow: 0 12px 40px rgba(0, 0, 0, .55);
+      --primary-color: #4fc3f7;
+      --primary-text-color: #e1e1e1;
+      --secondary-text-color: #9b9b9b;
+      --divider-color: rgba(255, 255, 255, .14);
+      --card-background-color: #1c1c1c;
+      --primary-background-color: #111111;
+      --secondary-background-color: rgba(255, 255, 255, .08);
+      --text-primary-color: #e1e1e1;
+      --error-color: #ef5350;
+      --app-header-background-color: #1c1c1c;
+      --app-header-text-color: #e1e1e1;
+      --sidebar-background-color: #16181c;
+      --sidebar-text-color: #e1e1e1;
+      --state-icon-color: #9b9b9b;
+      --sidebar-selected-icon-color: #4fc3f7;
+      --rgb-primary-color: 79, 195, 247;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.5 "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  /* 轻量 ha-icon：填满父容器 */
+  ha-icon { display: inline-flex; align-items: center; justify-content: center; width: var(--mdc-icon-size, 24px); height: var(--mdc-icon-size, 24px); flex: none; }
+  ha-icon svg { width: 100%; height: 100%; display: block; fill: currentColor; }
+
+  /* ---------- 全屏层（登录 / 绑定） ---------- */
+  .screen {
+    position: fixed; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    padding: 24px;
+    background: radial-gradient(1200px 600px at 50% -10%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 70%), var(--bg);
+  }
+  .card {
+    width: 100%; max-width: 380px;
+    padding: 36px 32px 28px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    text-align: center;
+  }
+  .logo {
+    width: 56px; height: 56px; margin: 0 auto 16px;
+    display: flex; align-items: center; justify-content: center;
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
+  }
+  .logo svg { width: 32px; height: 32px; fill: currentColor; }
+  .card h1 { margin: 0 0 4px; font-size: 20px; font-weight: 600; letter-spacing: .2px; }
+  .card .sub { margin: 0 0 24px; color: var(--sub); font-size: 13px; }
+
+  .field { text-align: left; margin-bottom: 14px; }
+  .field label { display: block; margin-bottom: 6px; font-size: 12.5px; color: var(--sub); }
+  .field input {
+    width: 100%; height: 42px; padding: 0 12px;
+    font: inherit; color: var(--text);
+    background: transparent;
+    border: 1px solid var(--line); border-radius: 10px;
+    outline: none;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .field input:focus {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+  }
+  button.primary {
+    width: 100%; height: 42px; margin-top: 6px;
+    font: inherit; font-weight: 600; color: var(--accent-ink);
+    background: var(--accent);
+    border: 0; border-radius: 10px;
+    cursor: pointer;
+    transition: filter .15s, transform .05s;
+  }
+  button.primary:hover { filter: brightness(1.06); }
+  button.primary:active { transform: translateY(1px); }
+  button.primary:disabled { opacity: .65; cursor: default; }
+  #login-error {
+    margin: 14px 0 0; min-height: 18px;
+    color: var(--danger); font-size: 13px;
+  }
+  .hint { margin-top: 18px; color: var(--sub); font-size: 12px; line-height: 1.6; }
+
+  /* ---------- 绑定层 ---------- */
+  .qr-box {
+    width: 200px; height: 200px; margin: 0 auto;
+    display: flex; align-items: center; justify-content: center;
+    padding: 8px; background: #fff;
+    border: 1px solid var(--line); border-radius: 12px;
+  }
+  .qr-box img { width: 100%; height: 100%; display: block; object-fit: contain; }
+  .qr-box.is-empty { background: var(--bg); }
+  .qr-box.is-ok {
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+    color: var(--accent);
+  }
+  #bind-state { margin: 14px 0 0; min-height: 20px; font-size: 13px; color: var(--sub); }
+  #bind-state.ok { color: var(--accent); }
+  #bind-state.err { color: var(--danger); }
+  #bind-btn {
+    margin-top: 16px;
+    height: 36px; padding: 0 16px;
+    font: inherit; font-size: 13px; color: var(--text);
+    background: transparent;
+    border: 1px solid var(--line); border-radius: 9px;
+    cursor: pointer;
+  }
+  #bind-btn:hover { border-color: var(--accent); }
+  .bind-foot { margin-top: 16px; font-size: 12px; color: var(--sub); }
+  .bind-foot a { color: var(--accent); text-decoration: none; cursor: pointer; }
+
+  /* ---------- 面板 ---------- */
+  #app { position: fixed; inset: 0; }
+  #app > ha-file-explorer-panel { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+
+<!-- 第一段：面板登录 -->
+<div id="login" class="screen">
+  <form class="card" id="login-form" autocomplete="on">
+    <div class="logo">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v3H4V7zm0 5h16v5a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-5zm2.5 2.5a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5zm3.5 0a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5z"/>
+      </svg>
+    </div>
+    <h1>小米存储</h1>
+    <p class="sub">登录后可浏览、上传、下载与在线编辑 NAS 文件</p>
+
+    <div class="field">
+      <label for="username">用户名</label>
+      <input id="username" name="username" value="admin" autocomplete="username" spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="password">密码</label>
+      <input id="password" name="password" type="password" autocomplete="current-password">
+    </div>
+
+    <button class="primary" id="login-submit" type="submit">登录</button>
+    <p id="login-error" hidden></p>
+    <p class="hint">账号密码在加载项配置里设置（auth_user / auth_password）。</p>
+  </form>
+</div>
+
+<!-- 第二段：登录成功但还没绑定小米账号 -->
+<div id="bind" class="screen" hidden>
+  <div class="card">
+    <div class="logo">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 7a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v3H4V7zm0 5h16v5a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-5zm2.5 2.5a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5zm3.5 0a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5z"/>
+      </svg>
+    </div>
+    <h1 id="bind-title">绑定小米账号</h1>
+    <p class="sub" id="bind-sub">还没有绑定小米账号，扫一次即可进入</p>
+
+    <div class="qr-box is-empty"><img id="qr-img" alt="小米账号登录二维码" hidden></div>
+    <p id="bind-state">正在获取二维码…</p>
+    <button id="bind-btn" type="button">重新获取二维码</button>
+    <div class="bind-foot"><a id="bind-logout">退出登录</a></div>
+  </div>
+</div>
+
+<!-- 第三段：文件管理器 -->
+<div id="app" hidden></div>
+
+<script type="module" src="static/bootstrap.js"></script>
+</body>
+</html>

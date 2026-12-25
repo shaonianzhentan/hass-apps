@@ -45,7 +45,14 @@ jobs:
                       if match:
                           build_from[arch] = match.group(1).strip()
 
+              # config.yaml 里声明的 arch 列表，只构建声明过的架构
+              declared = set(re.findall(r'^\s*-\s*([a-z0-9_]+)\s*$',
+                                        (re.search(r'^arch:\s*\n((?:[ \t]*-[^\n]*\n)+)', text, re.M) or [None, ''])[1],
+                                        re.M))
+
               for arch, platform in (('amd64', 'linux/amd64'), ('aarch64', 'linux/arm64')):
+                  if declared and arch not in declared:
+                      continue
                   include.append({
                       'app': app,
                       'slug': slug,

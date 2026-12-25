@@ -1,0 +1,4 @@
+# 设备侧原生库来自小米官方 Android 客户端（APK 的 arm64 目录），
+# 属于厂商二进制，不放公开仓库。需要时按 README「二进制来源」自行抽取，
+# 再用 native/patch_chk.py 打 stack-chk 补丁。
+native/*.so

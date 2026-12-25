@@ -1,0 +1,38 @@
+ARG BUILD_FROM
+FROM ${BUILD_FROM}
+
+ARG BUILD_ARCH=aarch64
+# libaxon.so 只有 arm64 版本，其它架构直接失败，避免产出跑不起来的镜像
+RUN test "${BUILD_ARCH}" = "aarch64" || { echo "xiaomi-nas 仅支持 aarch64（当前 ${BUILD_ARCH}）" >&2; exit 1; }
+
+# python3 跑业务层；gcc 只用于把 bionic 兼容垫片和 RPC 回调桥就地编译成 .so
+RUN apk add --no-cache python3 tzdata ca-certificates gcc musl-dev
+
+WORKDIR /opt/app
+COPY app/ /opt/app/
+COPY native/ /opt/native/
+
+# 1) 编译 bionic -> musl 垫片与 RPC 回调桥
+# 2) 摆好 libaxon 依赖的 bionic 库名（libc.so / libdl.so / libm.so 全部指向 musl libc）
+# 3) libaxon.so 已是打过 stack-chk 补丁的 arm64 版本（patch_chk.py 生成）
+RUN set -eux; \
+    cd /opt/native; \
+    gcc -O2 -fPIC -shared -o libbionic_compat.so shim.c -ldl -lpthread; \
+    gcc -O2 -fPIC -shared -o libcb.so cb.c; \
+    mkdir -p /opt/native/lib; \
+    cp libaxon.so libsodium.so libbionic_compat.so libcb.so /opt/native/lib/; \
+    cp /lib/libc.musl-*.so.1 /opt/native/lib/libc.so; \
+    ln -sf libc.so /opt/native/lib/libdl.so; \
+    ln -sf libc.so /opt/native/lib/libm.so; \
+    rm -f /opt/native/libc.so /opt/native/libsodium.so /opt/native/libaxon.so /opt/native/libbionic_compat.so /opt/native/libcb.so
+
+ENV LANG=C.UTF-8 \
+    TZ=Asia/Shanghai \
+    PORT=8109 \
+    DATA_DIR=/data \
+    NATIVE_DIR=/opt/native/lib \
+    LD_LIBRARY_PATH=/opt/native/lib \
+    LD_PRELOAD=/opt/native/lib/libbionic_compat.so
+
+EXPOSE 8109
+CMD ["python3", "-u", "/opt/app/main.py"]

@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""HTTP 接口 + 面板静态资源。
+
+面板与登录页（不认证，只是空壳，不含任何文件数据）：
+    GET /                 登录页 / 文件管理器
+    GET /static/<file>    前端资源
+
+数据接口（全部要 Basic 认证，用户名/密码 = auth_user / auth_password）：
+    GET    /api/health                状态
+    GET    /api/list?path=/我的照片    文件列表
+    GET    /api/file?path=/a.iso      下载（透传 Range）
+    GET    /api/text?path=/a.yaml     读取文本（<= 2MB）
+    PUT    /api/upload?path=/a.txt    上传（body 即文件，需 Content-Length）
+    PUT    /api/text?path=/a.txt      保存文本（body 即内容）
+    DELETE /api/file?path=/a.txt      删除
+    POST   /api/mkdir  {"path":"/x"}  建目录
+    POST   /api/move   {"from":"/a","to":"/b"}
+"""
+from __future__ import annotations
+
+import base64
+import hmac
+import json
+import logging
+import mimetypes
+import os
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import qrlogin
+from dav import DavError, LimitedReader
+
+LOGGER = logging.getLogger("api")
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+TEXT_LIMIT = 2 * 1024 * 1024
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "xiaomi-nas/0.2"
+    protocol_version = "HTTP/1.1"
+
+    # 由 main 注入
+    dav = None
+    root_path = "/pool0/data"
+    auth_user = ""
+    auth_password = ""
+    status = None
+
+    def log_message(self, fmt, *args):
+        LOGGER.debug("%s - %s", self.address_string(), fmt % args)
+
+    # ---------- 认证 ----------
+    def _authed(self) -> bool:
+        if not self.auth_user or not self.auth_password:
+            return False
+        header = self.headers.get("Authorization") or ""
+        if not header.startswith("Basic "):
+            return False
+        try:
+            raw = base64.b64decode(header[6:].strip()).decode("utf-8", "replace")
+            user, _, password = raw.partition(":")
+        except Exception:
+            return False
+        return hmac.compare_digest(user, self.auth_user) and hmac.compare_digest(
+            password, self.auth_password
+        )
+
+    def _guard(self) -> bool:
+        if self._authed():
+            return True
+        body = b"401 Unauthorized"
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Xiaomi NAS", charset="UTF-8"')
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        return False
+
+    # ---------- 工具 ----------
+    def _json(self, obj, code=200):
+        body = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _err(self, code, msg):
+        self._json({"ok": False, "error": msg}, code)
+
+    def _path(self) -> str:
+        return urllib.parse.urlparse(self.path).path
+
+    def _api(self) -> str:
+        """返回 /api 之后的动作名；非 /api 请求返回空串。"""
+        path = self._path().rstrip("/") or "/"
+        if path == "/api":
+            return "/"
+        if path.startswith("/api/"):
+            return path[4:] or "/"
+        return ""
+
+    def _full_path(self) -> str:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        raw = (qs.get("path") or [""])[0]
+        if not raw:
+            raw = self.root_path
+        if not raw.startswith("/"):
+            raw = self.root_path.rstrip("/") + "/" + raw
+        return raw
+
+    @staticmethod
+    def _norm(path: str, root: str) -> str:
+        if not path:
+            return root
+        if not path.startswith("/"):
+            return root.rstrip("/") + "/" + path
+        return path
+
+    # ---------- GET ----------
+    def do_GET(self):
+        route = self._api()
+        if not route:                                   # 面板与静态资源：不认证
+            path = self._path().rstrip("/") or "/"
+            if path in ("/", "/index.html"):
+                return self._serve_static("index.html")
+            if path.startswith("/static/"):
+                return self._serve_static(path[len("/static/"):])
+            return self._err(404, "not found")
+
+        if not self._guard():
+            return
+        try:
+            if route == "/health":
+                return self._json({"ok": True, **self.status()})
+            if route == "/list":
+                target = self._full_path()
+                return self._json({"ok": True, "path": target, "items": self.dav.listdir(target)})
+            if route == "/file":
+                return self._download()
+            if route == "/text":
+                return self._read_text()
+            if route == "/account":
+                return self._json({"ok": True, **self.status()})
+            if route == "/account/qr":
+                return self._json({"ok": True, **qrlogin.MANAGER.status()})
+        except DavError as exc:
+            return self._err(exc.status if exc.status >= 400 else 502, str(exc))
+        except Exception as exc:
+            LOGGER.exception("GET %s 失败", self.path)
+            return self._err(500, str(exc))
+        return self._err(404, "未知接口")
+
+    # ---------- 写 ----------
+    def do_PUT(self):
+        route = self._api()
+        if not route:
+            return self._err(404, "未知接口")
+        if not self._guard():
+            return
+        if route == "/text":
+            return self._upload()
+        if route == "/upload":
+            return self._upload()
+        return self._err(404, "未知接口")
+
+    def do_POST(self):
+        route = self._api()
+        if not route:
+            return self._err(404, "未知接口")
+        if not self._guard():
+            return
+        if route == "/upload":
+            return self._upload()
+        if route == "/account/qr":
+            try:
+                info = qrlogin.MANAGER.start()
+            except Exception as exc:
+                LOGGER.exception("扫码启动失败")
+                return self._err(502, str(exc))
+            return self._json({"ok": True, **info})
+        if route in ("/mkdir", "/move"):
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                payload = json.loads(self.rfile.read(length) or b"{}")
+            except Exception:
+                return self._err(400, "请求体必须是 JSON")
+            try:
+                if route == "/mkdir":
+                    target = self._norm(payload.get("path", ""), self.root_path)
+                    self.dav.mkdir(target)
+                    return self._json({"ok": True, "path": target})
+                if not payload.get("from") or not payload.get("to"):
+                    return self._err(400, "需要 from 和 to")
+                src = self._norm(payload["from"], self.root_path)
+                dst = self._norm(payload["to"], self.root_path)
+                self.dav.move(src, dst)
+                return self._json({"ok": True, "from": src, "to": dst})
+            except DavError as exc:
+                return self._err(exc.status if exc.status >= 400 else 502, str(exc))
+            except Exception as exc:
+                LOGGER.exception("POST %s 失败", route)
+                return self._err(500, str(exc))
+        return self._err(404, "未知接口")
+
+    def do_DELETE(self):
+        route = self._api()
+        if not route:
+            return self._err(404, "未知接口")
+        if not self._guard():
+            return
+        if route != "/file":
+            if route == "/account/qr":
+                qrlogin.MANAGER.cancel()
+                return self._json({"ok": True, "cancelled": True})
+            return self._err(404, "未知接口")
+        try:
+            self.dav.delete(self._full_path())
+        except DavError as exc:
+            return self._err(exc.status if exc.status >= 400 else 502, str(exc))
+        return self._json({"ok": True, "deleted": self._full_path()})
+
+    # ---------- 具体动作 ----------
+    def _upload(self):
+        if (self.headers.get("Transfer-Encoding") or "").lower() == "chunked":
+            return self._err(411, "请带 Content-Length 上传")
+        length = int(self.headers.get("Content-Length") or 0)
+        target = self._full_path()
+        try:
+            self.dav.put(target, LimitedReader(self.rfile, length), length)
+        except DavError as exc:
+            return self._err(exc.status if exc.status >= 400 else 502, str(exc))
+        except Exception as exc:
+            LOGGER.exception("上传失败")
+            return self._err(500, str(exc))
+        return self._json({"ok": True, "path": target, "size": length})
+
+    def _read_text(self):
+        target = self._full_path()
+        conn, resp = self.dav.open_read(target)
+        try:
+            if resp.status != 200:
+                body = resp.read()[:200].decode("utf-8", "replace")
+                return self._err(resp.status, body)
+            raw = resp.read()
+        finally:
+            conn.close()
+        if len(raw) > TEXT_LIMIT:
+            return self._err(413, "文件超过 2MB，不支持在线编辑")
+        try:
+            data = raw.decode("utf-8")
+            encoding = "utf-8"
+        except UnicodeDecodeError:
+            data = raw.decode("gb18030", "replace")
+            encoding = "gb18030"
+        return self._json(
+            {"ok": True, "path": target, "encoding": encoding, "data": data, "size": len(raw)}
+        )
+
+    def _download(self):
+        range_header = self.headers.get("Range")
+        target = self._full_path()
+        conn, resp = self.dav.open_read(target, range_header)
+        try:
+            self.send_response(resp.status)
+            for key in ("Content-Type", "Content-Length", "Content-Range", "Last-Modified", "ETag"):
+                val = resp.getheader(key)
+                if val:
+                    self.send_header(key, val)
+            if not resp.getheader("Content-Type"):
+                self.send_header("Content-Type", "application/octet-stream")
+            name = os.path.basename(target.rstrip("/"))
+            self.send_header(
+                "Content-Disposition", "inline; filename*=UTF-8''%s" % urllib.parse.quote(name)
+            )
+            self.end_headers()
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            LOGGER.debug("客户端提前断开：%s", target)
+        finally:
+            conn.close()
+
+    def _serve_static(self, name):
+        path = os.path.normpath(os.path.join(STATIC_DIR, name))
+        if not path.startswith(STATIC_DIR) or not os.path.isfile(path):
+            return self._err(404, "not found")
+        ctype = mimetypes.guess_type(path)[0] or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json"):
+            ctype += "; charset=utf-8"
+        with open(path, "rb") as fh:
+            body = fh.read()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def serve(port: int, dav, root_path: str, auth_user: str, auth_password: str, status_fn):
+    Handler.dav = dav
+    Handler.root_path = root_path
+    Handler.auth_user = auth_user
+    Handler.auth_password = auth_password
+    Handler.status = staticmethod(status_fn)
+    httpd = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    httpd.daemon_threads = True
+    LOGGER.info("HTTP 接口监听 :%d", port)
+    return httpd

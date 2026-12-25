@@ -1,0 +1,47 @@
+name: 小米智能存储网关
+version: "0.3.0"
+slug: "xiaomi-nas"
+description: 用小米 P2P 隧道把小米智能存储 NAS 接进 Home Assistant：侧边栏文件管理器（浏览/上传/下载/在线编辑）+ WebDAV + HTTP 接口，无需局域网、无需开电脑客户端。小米账号用手机扫码绑定
+url: https://github.com/shaonianzhentan/hass-apps/tree/main/apps/xiaomi-nas
+arch:
+  - aarch64
+init: false
+startup: application
+boot: auto
+host_network: true
+ingress: true
+ingress_port: 8109
+panel_icon: mdi:nas
+panel_title: 小米存储
+watchdog: "tcp://[HOST]:[PORT:8109]"
+# 扫码绑定后，cuser / service_token / ssecurity / did / model 会写入 /data/nas-auth.json，
+# 优先级高于下面的配置项，这几项留空即可。
+options:
+  did: ""
+  model: "xiaomi.station.rp05"
+  cuser: ""
+  service_token: ""
+  ssecurity: ""
+  dav_user: ""
+  dav_password: ""
+  root_path: "/pool0/data"
+  auth_user: "admin"
+  auth_password: ""
+  webdav_port: 5005
+  webdav_bind: "127.0.0.1"
+  log_level: "info"
+schema:
+  did: str
+  model: str
+  cuser: str
+  service_token: password
+  ssecurity: password
+  dav_user: str
+  dav_password: password
+  root_path: str
+  auth_user: str
+  auth_password: password
+  webdav_port: port
+  webdav_bind: str
+  log_level: list(trace|debug|info|warn|error)?
+image: "ghcr.io/shaonianzhentan/{arch}-xiaomi-nas"
