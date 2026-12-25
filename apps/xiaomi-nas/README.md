@@ -17,37 +17,49 @@
 
 ```
 HA 加载项(arm64 Linux 容器, host_network)
-  └─ python3
-      ├─ libaxon.so（小米 P2P SDK，arm64，二进制打补丁后可在 musl 上跑）
-      │    ├─ axon_connect → 云端 /nas/miss_get_vendor 拿授权 → state=3
-      │    └─ axon_portmap(5000) → 本机 127.0.0.1:<随机端口>
-      ├─ 侧边栏面板 :8109（登陆页 + 文件管理器 + RESTful）
-      └─ WebDAV 反代 :5005  → https://127.0.0.1:<端口>/pool0/data
+  ├─ python3（musl）— 面板 :8109 / HTTP 接口 / WebDAV 反代 :5005
+  │    └─ 本机 TCP 回环 ↔ 桥进程：替 SDK 做 /nas/miss_get_vendor 云端签名
+  └─ 桥进程 axon_bridge（bionic，独立进程，通过 /system/bin/linker64 跑）
+       ├─ dlopen /system/lib64/libaxon.so（小米 P2P SDK，arm64）
+       ├─ axon_connect → 云端授权 → CS2 中继 + P2P 打洞
+       └─ axon_portmap(5000) → 本机 127.0.0.1:<随机端口>，写进 /data/axon-status.json
 ```
+
+**为什么 SDK 必须单独起进程**：`libaxon.so` 是 Android arm64 二进制，依赖 bionic 的
+`libc/libdl/libm`。直接塞进 musl 的 python3 会在 `axon_set_log_path` 段错误——两者
+pthread/mutex/TLS 的布局是二进制级不兼容，补兼容垫片解决不了（实测）。所以镜像里
+带一套 bionic 运行时（`linker64` + `libc/libm/libdl`，来自 AOSP，Apache-2.0），
+SDK 与厂商库一起放 `/system/lib64`，跟容器自己的 musl 完全隔离。
 
 关键事实（真机实测，2026-12）：
 
 | 环节 | 结论 |
 |---|---|
 | 设备文件通道 | 设备 **5000 端口 WebDAV**（`DAV: 1,2`），只要 Basic 鉴权，**不需要客户端证书** |
-| 隧道 | `axon_portmap` 出来的本机端口直连即可；设备 443 端口是 luci JSON API，需要 mTLS 证书（本加载项不依赖） |
+| WebDAV 路径 | **必须带 `/pool0/data/` 前缀**；请求根 `/` 一律返回 451（nginx，非标准 WebDAV 根） |
+| 隧道 | `axon_portmap` 出来的本机端口直连即可；`state` 常年为 0，**不能拿它当就绪信号**，靠重试 portmap |
+| 打洞耗时 | 冷启动 20~90 s；刚连过则几秒内复用 |
+| 设备 443 | 是 luci JSON API，需要 mTLS 证书（本加载项不依赖） |
 | 锁 | 设备**真支持** `LOCK/UNLOCK`，返回 `Lock-Token`；但它把超时压成 60 秒，反代里改写成 3600 |
 | MOVE/COPY | `Destination` 必须是**绝对 URL**，相对路径直接 404；反代统一改写 |
-| 吞吐 | 20 MB 上传 ≈ 2–3 s（~9 MB/s），下载 ≈ 3–4 s（~6 MB/s），经加载项约 6 / 4 MB/s；瓶颈是小米中继带宽 |
+| 吞吐 | 20 MB 上传 ≈ 2–3 s（~9 MB/s），下载 ≈ 3–4 s（~6 MB/s）；瓶颈是小米中继带宽 |
 
 ## 配置项
 
-只有 `auth_password` 一个必填，其余都能留空。
+加载项配置里**只有两项**，其余全部在代码里写死或由面板引导填写。
 
 | 键 | 说明 |
 |---|---|
-| `auth_password` | **必填**。面板 / 接口 / WebDAV 共用的密码；留空则三处都拒绝访问 |
-| `auth_user` | 共用用户名，默认 `admin` |
-| `dav_user` / `dav_password` | **设备侧** WebDAV 账号（`u<uid>` + 设备生成的口令），只在加载项内部使用。这是唯一无法扫码得到的一项，不填则连上隧道后文件功能不可用 |
-| `root_path` | 数据根，默认 `/pool0/data` |
-| `webdav_bind` | WebDAV 监听地址，默认 `127.0.0.1`（只给本机/插件用）；要给局域网设备挂载就改 `0.0.0.0` |
-| `webdav_port` | WebDAV 端口，默认 `5005` |
-| `log_level` | `trace/debug/info/warn/error` |
+| `auth_user` | 面板 / HTTP 接口 / WebDAV 共用的用户名，默认 `admin`，可改 |
+| `auth_password` | **必填**。共用密码；留空则三处都拒绝访问 |
+
+不在配置里的东西：
+
+| 项 | 从哪来 |
+|---|---|
+| `cuser` / `service_token` / `ssecurity` / `did` / `model` | 扫码绑定后写 `/data/nas-auth.json` |
+| 设备访问口令（`u<uid>` + 设备生成串） | 面板里引导填**一次**，写 `/data/device-dav.json` |
+| 数据根 `/pool0/data`、设备 WebDAV 端口 `5000`、本地反代 `127.0.0.1:5005`、日志级别 | 代码常量 |
 
 > 小米账号的 `cuser` / `service_token` / `ssecurity` / `did` / `model` 都不在配置里出现，全部由扫码写入 `/data/nas-auth.json`。
 > 面板、HTTP 接口、WebDAV 三处都按 Basic 校验同一套账号密码，面板登录错 5 次同样会被封 5 分钟。

@@ -21,7 +21,7 @@ from tunnel import NasTunnel
 import webdav as webdav_mod
 
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
-NATIVE_DIR = os.environ.get("NATIVE_DIR", "/opt/native/lib")
+NATIVE_DIR = os.environ.get("NATIVE_DIR", "/opt/native")
 PORT = int(os.environ.get("PORT", "8109"))
 DEVICE_DAV_PORT = 5000
 LOG_PATH = os.path.join(DATA_DIR, "axon.log")
@@ -217,9 +217,8 @@ class Gateway:
                 raise RuntimeError("还不知道设备 did：请扫码登录以自动发现设备")
             self.tunnel.drop_ports()
             self.tunnel.connect()
-        if not self.tunnel.wait_ready(timeout=90):
-            raise RuntimeError("隧道未就绪（state=%s）" % self.tunnel.state)
-        port = self.tunnel.portmap(DEVICE_DAV_PORT)
+        # 桥进程自己会反复 axon_portmap，直到 P2P 打洞成功（实测 20~90s）
+        port = self.tunnel.wait_port(DEVICE_DAV_PORT, timeout=300)
         self.local_port = port
         cred = load_device_dav()
         if not cred:

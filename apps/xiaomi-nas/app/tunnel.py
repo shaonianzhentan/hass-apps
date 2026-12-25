@@ -1,17 +1,31 @@
-"""小米 P2P SDK（libaxon.so，arm64）在 musl 基座上的运行时封装。
+"""小米 P2P SDK（libaxon.so，arm64/bionic）的运行时封装。
 
-流程：axon_set_device_type -> axon_connect(带 miss 隧道配置) -> 等 state>=3
-     -> axon_portmap(设备端口) 拿到本地回环端口。
-SDK 起来后会通过 RPC 回调向我们要 miss 授权，这里原样转发到云端接口再回灌。
+为什么不在本进程里 ctypes 直接加载：
+    libaxon.so 是 Android arm64 二进制，依赖 bionic 的 libc/libdl/libm。
+    加载项里跑的是 musl 的 python3，把 bionic 库塞进 musl 进程会在
+    axon_set_log_path 直接段错误——pthread/mutex/TLS 布局是二进制级不兼容，
+    补兼容垫片也解决不了（实测）。
+
+所以 SDK 跑在独立进程里（见 native/axon_bridge.c），本模块负责：
+  1. 在本机回环开一个 RPC 服务，替 SDK 完成云端签名（用已登录的小米账号）
+  2. 拉起桥进程：linker64 /opt/native/axon_bridge <did> <model> <rpc_port> ...
+  3. 轮询桥进程写的 status 文件，拿到 axon_portmap() 出来的本机端口
+
+桥进程与 python 之间只是本机 TCP，不涉及跨机通信。
 """
-import ctypes
 import json
 import logging
 import os
+import socket
+import subprocess
 import threading
 import time
 
 LOGGER = logging.getLogger("tunnel")
+
+BRIDGE_NAME = "axon_bridge"
+BIONIC_LINKER = "/system/bin/linker64"
+RPC_PATH = "/nas/miss_get_vendor"
 
 
 class NasTunnel:
@@ -21,98 +35,168 @@ class NasTunnel:
         self.did = did
         self.model = model
         self.log_path = log_path
+        self.status_path = os.path.join(os.path.dirname(log_path) or "/data", "axon-status.json")
+        self.binary = os.path.join(native_dir, BRIDGE_NAME)
 
-        self.lib = None
-        self.cb = None
-        self.handle = None
-        self.state = 0
-        self.ports = {}          # 设备端口 -> 本地端口
+        self.proc = None
+        self.rpc_port = None
+        self.ports = {}          # 设备端口 -> 本机端口
         self.last_error = None
-        self._lock = threading.Lock()
+        self._state = 0
+        self._srv = None
         self._stop = threading.Event()
         self._served = 0
-        self._thread = None
+        self._logf = None
 
-    # ---------- 载入 ----------
-    def load(self):
-        self.cb = ctypes.CDLL(os.path.join(self.native_dir, "libcb.so"))
-        self.lib = ctypes.CDLL(os.path.join(self.native_dir, "libaxon.so"))
-
-        self.lib.axon_set_device_type.argtypes = [ctypes.c_char_p]
-        self.lib.axon_set_log_path.argtypes = [ctypes.c_char_p]
-        self.lib.axon_connect.restype = ctypes.c_void_p
-        self.lib.axon_connect.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_void_p]
-        self.lib.axon_portmap.restype = ctypes.c_int
-        self.lib.axon_portmap.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int]
-
-        self.cb.do_reply.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
-        self.cb.do_reply.restype = ctypes.c_int
-        self._rpc_fn = ctypes.cast(self.lib.axon_rpc_process, ctypes.c_void_p)
-
-        # 用 C 侧 getter 取值：直接 dlsym .bss 变量在部分 musl 组合下会失败
-        self.cb.cb_hits.restype = ctypes.c_int
-        self.cb.cb_state.restype = ctypes.c_int
-        self.cb.cb_path.restype = ctypes.c_char_p
-        self.cb.cb_body.restype = ctypes.c_char_p
-
-    # ---------- 连接 ----------
-    def connect(self):
-        if self.lib is None:
-            self.load()
+    # ---------- 状态文件 ----------
+    def _read_status(self) -> dict:
         try:
-            os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
-            self.lib.axon_set_log_path(self.log_path.encode())
+            with open(self.status_path, "r", encoding="utf-8") as fh:
+                return json.load(fh)
         except Exception:
-            pass
-        self.lib.axon_set_device_type(b"nas_win")
+            return {}
 
-        cfg = {
-            "did": self.did,
-            "tunnels": [{"type": "miss", "params": {"did": self.did, "model": self.model}}],
-        }
-        raw = json.dumps(cfg, separators=(",", ":")).encode()
-        self.handle = self.lib.axon_connect(
-            raw, ctypes.cast(self.cb.my_rpc, ctypes.c_void_p), ctypes.cast(self.cb.my_state, ctypes.c_void_p)
-        )
-        if not self.handle:
-            raise RuntimeError("axon_connect 失败（返回空句柄）")
-        if self._thread is None or not self._thread.is_alive():
-            self._stop.clear()
-            self._thread = threading.Thread(target=self._pump, name="axon-pump", daemon=True)
-            self._thread.start()
+    @property
+    def state(self) -> int:
+        st = self._read_status()
+        val = st.get("state")
+        if isinstance(val, int):
+            self._state = val
+        return self._state
 
-    def _pump(self):
-        """持续消费 RPC 回调并回灌云端应答（SDK 要求同步/及时回复）。"""
+    # ---------- RPC 服务：替 SDK 调云端 ----------
+    def _start_rpc(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(8)
+        srv.settimeout(0.5)
+        self.rpc_port = srv.getsockname()[1]
+        self._srv = srv
+        threading.Thread(target=self._accept_loop, name="axon-rpc", daemon=True).start()
+        LOGGER.info("SDK RPC 服务监听 127.0.0.1:%d", self.rpc_port)
+
+    def _accept_loop(self):
         while not self._stop.is_set():
             try:
-                self.state = self.cb.cb_state()
-                hits = self.cb.cb_hits()
-                if hits > self._served:
-                    self._served = hits
-                    path = (self.cb.cb_path() or b"").decode("utf-8", "replace")
-                    body = (self.cb.cb_body() or b"").decode("utf-8", "replace")
-                    self._handle_rpc(path, body)
-            except Exception as exc:  # 不让 pump 线程挂掉
-                self.last_error = str(exc)
-                LOGGER.warning("RPC pump 异常: %s", exc)
-            time.sleep(0.2)
+                conn, _ = self._srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            threading.Thread(target=self._serve_conn, args=(conn,), daemon=True).start()
 
-    def _handle_rpc(self, path: str, body: str):
-        if path != "/app/nas/miss_get_vendor":
-            LOGGER.warning("未处理的 RPC: %s %.120s", path, body)
-            return
+    def _serve_conn(self, conn):
+        try:
+            conn.settimeout(30)
+            chunks = []
+            while True:
+                data = conn.recv(65536)
+                if not data:
+                    break
+                chunks.append(data)
+            text = b"".join(chunks).decode("utf-8", "replace")
+            path, _, body = text.partition("\n")
+            conn.sendall(self._answer(path, body))
+        except Exception as exc:
+            LOGGER.warning("SDK RPC 连接异常: %s", exc)
+            try:
+                conn.sendall(b'{"code":0}')
+            except Exception:
+                pass
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _answer(self, path: str, body: str) -> bytes:
+        self._served += 1
+        if "miss_get_vendor" not in path:
+            LOGGER.info("SDK RPC %s（未单独处理，回默认）", path)
+            return b'{"code":0,"message":"ok"}'
         try:
             payload = json.loads(body) if body.strip() else {}
         except Exception:
             payload = {}
-        code, data = self.cloud.request("/nas/miss_get_vendor", payload, "GET")
-        text = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
-        raw = text.encode()
-        r = self.cb.do_reply(self._rpc_fn, raw, len(raw))
-        LOGGER.info("miss_get_vendor 已回灌 code=%s len=%d ret=%d", code, len(raw), r)
+        code, resp = self.cloud.request(RPC_PATH, payload, "GET")
+        text = json.dumps(resp, separators=(",", ":"), ensure_ascii=False)
+        LOGGER.info("miss_get_vendor 云端应答 code=%s len=%d", code, len(text))
+        return text.encode()
 
-    # ---------- 等就绪 / 端口映射 ----------
+    # ---------- 桥进程 ----------
+    def _spawn(self):
+        if not os.path.isfile(self.binary):
+            raise RuntimeError("找不到桥进程 %s" % self.binary)
+        try:
+            os.makedirs(os.path.dirname(self.log_path), exist_ok=True)
+            self._logf = open(self.log_path, "ab", buffering=0)
+        except Exception:
+            self._logf = None
+        args = [
+            self.binary,
+            str(self.did),
+            str(self.model),
+            str(self.rpc_port),
+            "5000",
+            self.status_path,
+            self.log_path,
+        ]
+        try:
+            self.proc = subprocess.Popen(
+                args,
+                stdout=self._logf or subprocess.DEVNULL,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            # 极端情况下不允许直接 exec（PT_INTERP 解析不到），显式用 bionic 链接器起
+            LOGGER.warning("直接执行桥进程失败（%s），改用 %s", exc, BIONIC_LINKER)
+            self.proc = subprocess.Popen(
+                [BIONIC_LINKER] + args,
+                stdout=self._logf or subprocess.DEVNULL,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+        LOGGER.info("桥进程已启动 pid=%s rpc=%s", self.proc.pid, self.rpc_port)
+
+    # ---------- 对外接口（与旧版 ctypes 实现保持一致） ----------
+    def load(self):
+        """保留旧接口：现在由独立进程加载 SDK，本进程无需载入任何 .so。"""
+        return None
+
+    def connect(self):
+        self.close()
+        self._stop.clear()
+        self.ports.clear()
+        self._state = 0
+        self.last_error = None
+        try:
+            os.remove(self.status_path)
+        except OSError:
+            pass
+        self._start_rpc()
+        self._spawn()
+
+    def wait_port(self, device_port: int = 5000, timeout: float = 300.0) -> int:
+        """等桥进程把 axon_portmap 出来的本机端口写进 status 文件。"""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            st = self._read_status()
+            port = int(st.get("port") or 0) if st else 0
+            if port > 0:
+                self.ports[device_port] = port
+                LOGGER.info("端口映射 %d -> 127.0.0.1:%d（state=%s）", device_port, port, st.get("state"))
+                return port
+            if self.proc is not None and self.proc.poll() is not None:
+                raise RuntimeError(
+                    "桥进程已退出（code=%s），详见 %s" % (self.proc.returncode, self.log_path)
+                )
+            time.sleep(0.5)
+        raise RuntimeError("等待端口映射超时（%ds），详见 %s" % (int(timeout), self.log_path))
+
     def wait_ready(self, timeout: float = 90.0, min_state: int = 3) -> bool:
+        """等 SDK 报就绪状态。实测 libaxon 的 state 常年是 0，仅作参考。"""
         deadline = time.time() + timeout
         while time.time() < deadline:
             if self.state >= min_state:
@@ -120,25 +204,36 @@ class NasTunnel:
             time.sleep(0.3)
         return False
 
-    def portmap(self, device_port: int, timeout: float = 30.0) -> int:
-        """把设备端口映射到本机回环端口，成功后缓存。"""
-        with self._lock:
-            if self.ports.get(device_port):
-                return self.ports[device_port]
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            port = self.lib.axon_portmap(self.handle, None, device_port)
-            if port > 0:
-                with self._lock:
-                    self.ports[device_port] = port
-                LOGGER.info("端口映射 %d -> 127.0.0.1:%d", device_port, port)
-                return port
-            time.sleep(0.5)
-        raise RuntimeError("端口映射失败: %d" % device_port)
+    def portmap(self, device_port: int, timeout: float = 300.0) -> int:
+        cached = self.ports.get(device_port)
+        if cached:
+            return cached
+        return self.wait_port(device_port, timeout)
 
     def drop_ports(self):
-        with self._lock:
-            self.ports.clear()
+        self.ports.clear()
 
     def close(self):
         self._stop.set()
+        if self.proc is not None:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=5)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+            self.proc = None
+        if self._srv is not None:
+            try:
+                self._srv.close()
+            except Exception:
+                pass
+            self._srv = None
+        if self._logf is not None:
+            try:
+                self._logf.close()
+            except Exception:
+                pass
+            self._logf = None

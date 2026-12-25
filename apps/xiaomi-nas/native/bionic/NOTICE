@@ -1,0 +1,18 @@
+本目录里的 bionic 运行时来自 Android 开源项目（AOSP），用于在加载项容器里
+执行小米 P2P SDK（libaxon.so，arm64）——该 SDK 依赖 bionic 而不是容器自带的 musl。
+
+来源：Android 10（API 29）arm64 系统镜像 arm64-v8a-29_r08.zip
+      system 分区内 /system/apex/com.android.runtime.debug/{bin,lib64}/bionic
+文件：bin/linker64、lib64/libc.so、lib64/libm.so、lib64/libdl.so
+      仅此四个，未做任何修改（sha256 见下）
+
+Android Open Source Project
+Copyright (C) 2005-2019 The Android Open Source Project
+Licensed under the Apache License, Version 2.0
+    http://www.apache.org/licenses/LICENSE-2.0
+
+sha256:
+  9a49cec71b20f953b0ce395a014b09d0c6d381688b9c516edec64ec402c7ee96  bin/linker64
+  2cf53c5dc576af5b87982b10e0bb80b8fbab3c20a6747a66be91640f9f791ac4    lib64/libc.so
+  2535e2cf8b494eecae1adf4080c4d1e90e5785aa6678cbde26cecf766ba4155d    lib64/libm.so
+  975b5f56014aee297b0c4875d7c377c9b09368d7f74fbdf1d72a20f806da0960   lib64/libdl.so
