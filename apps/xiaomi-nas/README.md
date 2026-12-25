@@ -37,19 +37,19 @@ HA 加载项(arm64 Linux 容器, host_network)
 
 ## 配置项
 
+只有 `auth_password` 一个必填，其余都能留空。
+
 | 键 | 说明 |
 |---|---|
-| `did` | 设备 ID（**可留空**：扫码后自动发现并写入 `/data/nas-auth.json`） |
-| `model` | 设备型号，如 `xiaomi.station.rp05`（同样可留空，自动填） |
-| `cuser` / `service_token` / `ssecurity` | 小米账号在 NAS 服务上的登录态，**推荐留空用扫码**；填了也能用，扫码会覆盖 |
-| `dav_user` / `dav_password` | **设备侧** WebDAV 账号，只在加载项内部使用，客户端看不到 |
+| `auth_password` | **必填**。面板 / 接口 / WebDAV 共用的密码；留空则三处都拒绝访问 |
+| `auth_user` | 共用用户名，默认 `admin` |
+| `dav_user` / `dav_password` | **设备侧** WebDAV 账号（`u<uid>` + 设备生成的口令），只在加载项内部使用。这是唯一无法扫码得到的一项，不填则连上隧道后文件功能不可用 |
 | `root_path` | 数据根，默认 `/pool0/data` |
-| `auth_user` | 面板 / 接口 / WebDAV 共用的用户名，默认 `admin` |
-| `auth_password` | 共用的密码，**留空则面板与两个入口都无法使用**，必须设 |
 | `webdav_bind` | WebDAV 监听地址，默认 `127.0.0.1`（只给本机/插件用）；要给局域网设备挂载就改 `0.0.0.0` |
 | `webdav_port` | WebDAV 端口，默认 `5005` |
 | `log_level` | `trace/debug/info/warn/error` |
 
+> 小米账号的 `cuser` / `service_token` / `ssecurity` / `did` / `model` 都不在配置里出现，全部由扫码写入 `/data/nas-auth.json`。
 > 面板、HTTP 接口、WebDAV 三处都按 Basic 校验同一套账号密码，面板登录错 5 次同样会被封 5 分钟。
 
 ## 扫码绑定小米账号

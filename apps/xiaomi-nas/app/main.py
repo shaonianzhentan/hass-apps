@@ -186,7 +186,13 @@ class Gateway:
             raise RuntimeError("隧道未就绪（state=%s）" % self.tunnel.state)
         port = self.tunnel.portmap(DEVICE_DAV_PORT)
         self.local_port = port
-        self.dav = DavClient(port, self.opts["dav_user"], self.opts["dav_password"])
+        dav_user = self.opts.get("dav_user") or ""
+        dav_password = self.opts.get("dav_password") or ""
+        if not dav_user or not dav_password:
+            raise RuntimeError(
+                "缺少设备 WebDAV 口令：请在配置里填 dav_user / dav_password（u<uid> 与设备生成的口令），保存后重启"
+            )
+        self.dav = DavClient(port, dav_user, dav_password)
         root = self.opts.get("root_path") or "/pool0/data"
         self.dav.listdir(root)  # 探活
         LOGGER.info("设备就绪：WebDAV 127.0.0.1:%d，根目录 %s", port, root)
