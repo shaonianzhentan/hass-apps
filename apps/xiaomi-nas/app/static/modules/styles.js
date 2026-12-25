@@ -657,6 +657,68 @@ textarea.fe-code::selection { color: transparent; background: color-mix(in srgb,
 .fe-preview-nav:disabled { opacity: 0.28; cursor: default; }
 .fe-preview-nav .fe-ico { width: 22px; height: 22px; }
 
+/* ---------- document preview: PDF, Word, Excel ---------- */
+/* Documents bring their own surface, so these stages drop the checkerboard
+   and the padding that the image stage needs. */
+.fe-preview-stage.is-pdf,
+.fe-preview-stage.is-docx,
+.fe-preview-stage.is-sheet {
+  display: block; padding: 0; background: #2b2f36; background-image: none;
+}
+.fe-preview-frame {
+  display: block; width: 100%; height: 100%; border: 0; background: #fff;
+}
+.fe-preview-doc { min-height: 100%; }
+.fe-doc-styles { display: none; }
+.fe-preview-stage.is-docx .fe-doc-body { padding: 16px; }
+/* docx-preview ships its own wrapper; only the page shadow is ours. */
+.fe-doc-body .docx-wrapper { background: transparent; padding: 0; }
+.fe-doc-body .docx { box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45); margin: 0 auto 16px; }
+.fe-sheet-tabs {
+  display: flex; gap: 2px; overflow-x: auto; padding: 6px 8px 0;
+  background: #23272e; position: sticky; top: 0; z-index: 2;
+}
+.fe-sheet-tab {
+  border: 0; background: rgba(255, 255, 255, 0.06); color: #cbd3df;
+  font: inherit; font-size: var(--fe-font-s); padding: 5px 12px;
+  border-radius: 6px 6px 0 0; cursor: pointer; white-space: nowrap;
+}
+.fe-sheet-tab:hover { background: rgba(255, 255, 255, 0.12); }
+.fe-sheet-tab.active { background: #fff; color: #1f2329; font-weight: 600; }
+.fe-sheet-scroll { padding: 8px; }
+.fe-sheet-note { margin: 0 0 8px; color: #f0b849; font-size: var(--fe-font-xs); }
+.fe-sheet-table {
+  border-collapse: collapse; background: #fff; color: #1f2329;
+  font-size: var(--fe-font-s); font-variant-numeric: tabular-nums;
+}
+.fe-sheet-table th,
+.fe-sheet-table td {
+  border: 1px solid #d7dbe0; padding: 3px 8px; white-space: pre;
+  max-width: 420px; overflow: hidden; text-overflow: ellipsis;
+}
+.fe-sheet-table thead th {
+  background: #eef1f5; font-weight: 600; color: #5c6673;
+  position: sticky; top: 0; z-index: 1;
+}
+.fe-sheet-table .fe-sheet-corner { background: #e6eaef; width: 44px; }
+.fe-sheet-table td.is-num { text-align: right; }
+.fe-sheet-table .fe-sheet-rownum {
+  background: #eef1f5; color: #5c6673; font-weight: 400;
+  text-align: right; position: sticky; left: 0;
+}
+.fe-preview-note {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 12px;
+  padding: 24px; color: #e7ebf1; text-align: center;
+}
+.fe-preview-note .fe-ico { width: 46px; height: 46px; opacity: 0.82; }
+.fe-preview-note p { margin: 0; font-size: var(--fe-font-m); max-width: 420px; }
+.fe-preview-note-btn {
+  border: 0; border-radius: 8px; padding: 8px 18px; cursor: pointer;
+  font: inherit; background: var(--fe-accent); color: #fff;
+}
+.fe-preview-note-btn:hover { filter: brightness(1.08); }
+
 /* ----------------------------------------------------------- responsive */
 @media (max-width: 870px) {
   .fe-commandbar { padding: 0 8px; gap: 2px; }

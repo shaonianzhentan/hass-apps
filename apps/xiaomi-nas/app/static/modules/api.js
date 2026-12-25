@@ -160,6 +160,16 @@ export function createApi(hass) {
       };
     },
 
+    /** 文档预览：取原始字节，交给 docx-preview / SheetJS 在浏览器里解析 */
+    async bytes(path) {
+      const res = await fetchWithAuth(url("file", { path: toReal(path), t: Date.now() }));
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error((body && body.error) || `HTTP ${res.status}`);
+      }
+      return res.arrayBuffer();
+    },
+
     /** 下载到浏览器（目录不支持打包） */
     async download(path) {
       const real = toReal(path);

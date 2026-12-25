@@ -59,6 +59,18 @@ const VIDEO_MIME = {
   "3gp": "video/3gpp",
 };
 
+/**
+ * Documents the preview dialog renders itself, in three groups:
+ *   pdf  - the browser's own viewer, fed through a blob URL
+ *   docx - docx-preview (OOXML only; the old binary .doc has no renderer)
+ *   sheet- SheetJS (xlsx/xlsm/xls, plus csv/tsv treated as one-sheet books)
+ *
+ * Deliberately absent: .doc, .ppt, .pptx, .odt/.ods, .rtf, .pages, .numbers —
+ * no usable client-side renderer, so those keep the download fallback.
+ */
+const DOCX_EXTENSIONS = ["docx", "docm", "dotx"];
+const SHEET_EXTENSIONS = ["xlsx", "xlsm", "xls", "csv", "tsv"];
+
 /** Audio is not previewable (no player in the dialog) but it is still binary. */
 const AUDIO_EXTENSIONS = [
   "mp3", "m4a", "m4b", "aac", "flac", "wav", "wave", "ogg", "oga", "opus",
@@ -296,6 +308,38 @@ export function videoMime(name) {
 /** True for anything the preview dialog can show (image or video). */
 export function isMedia(name) {
   return isImage(name) || isVideo(name);
+}
+
+/**
+ * Renderer the preview dialog uses for a document: "pdf" | "docx" | "sheet",
+ * or "" when the format has no client-side viewer.
+ */
+export function documentKind(name) {
+  const ext = extension(name);
+  if (ext === "pdf") return "pdf";
+  if (DOCX_EXTENSIONS.includes(ext)) return "docx";
+  if (SHEET_EXTENSIONS.includes(ext)) return "sheet";
+  return "";
+}
+
+/** True for documents the preview dialog can render. */
+export function isDocument(name) {
+  return documentKind(name) !== "";
+}
+
+/**
+ * Double-click behaviour: media and Word/Excel/PDF open in the preview dialog,
+ * while csv/tsv keep opening in the text editor (they are still editable) and
+ * only offer preview from the row menu.
+ */
+export function opensInPreview(name) {
+  if (isMedia(name)) return true;
+  return ["pdf", "docx", "docm", "dotx", "xlsx", "xlsm", "xls"].includes(extension(name));
+}
+
+/** Everything the preview dialog can page through. */
+export function isPreviewable(name) {
+  return isMedia(name) || isDocument(name);
 }
 
 export function editorMode(name) {

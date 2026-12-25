@@ -20,18 +20,58 @@ import {
   esc,
   editorMode,
   dateText,
+  documentKind,
   fileIcon,
   formatSize,
   haSystemKind,
   isEditable,
   isMedia,
+  isPreviewable,
   isVideo,
   joinPath,
+  opensInPreview,
   parentPath,
   splitPath,
 } from "./modules/format.js";
 
 const TAG = "ha-file-explorer-panel";
+
+/**
+ * Documents above this size are not parsed in the browser: the whole file has
+ * to come over the P2P tunnel and sit in memory, which stalls the tab on a NAS
+ * photo dump. Video is exempt — it streams through Range requests instead.
+ */
+const DOC_PREVIEW_LIMIT = 20 * 1024 * 1024;
+
+/** Sheet cells rendered before the table is cut off, to keep huge books usable. */
+const SHEET_MAX_ROWS = 2000;
+const SHEET_MAX_COLS = 60;
+
+/**
+ * Preview libraries are vendored rather than pulled from a CDN, so the panel
+ * keeps working on a NAS with no internet. They are classic scripts that
+ * publish globals, and they are only fetched the first time a document needs
+ * them — nobody pays 950 KB for SheetJS just to browse photos.
+ */
+const VENDOR = {
+  jszip: "static/modules/vendor/jszip.min.js",
+  docx: "static/modules/vendor/docx-preview.min.js",
+  xlsx: "static/modules/vendor/xlsx.full.min.js",
+};
+const vendorPending = {};
+
+function loadScript(src) {
+  if (!vendorPending[src]) {
+    vendorPending[src] = new Promise((resolve, reject) => {
+      const el = document.createElement("script");
+      el.src = src;
+      el.onload = () => resolve();
+      el.onerror = () => reject(new Error(`无法加载 ${src}`));
+      document.head.appendChild(el);
+    });
+  }
+  return vendorPending[src];
+}
 
 /**
  * Flatten a drop into `{ file, relative, folder }` tasks.
@@ -984,8 +1024,8 @@ class HaFileExplorerPanel extends HTMLElement {
     const open = this._rowMenu && this._rowMenu.name === item.name;
     const isDir = item.type === "dir";
     // A folder row navigates into the folder; files open the editor, while
-    // images and videos open the preview dialog.
-    const openAction = isDir ? "open-dir" : isMedia(item.name) ? "preview-item" : "edit-item";
+    // images, videos, PDF and Word/Excel open the preview dialog.
+    const openAction = isDir ? "open-dir" : opensInPreview(item.name) ? "preview-item" : "edit-item";
     const ha = this._haClass(item);
     return `
       <div class="fe-row${isDir ? " is-dir" : ""}${open ? " menu-open" : ""}" ${attr}${isDir ? ` data-action="open-dir"` : ""}>
@@ -1005,7 +1045,7 @@ class HaFileExplorerPanel extends HTMLElement {
     const attr = `data-name="${name}"`;
     const open = this._rowMenu && this._rowMenu.name === item.name;
     const isDir = item.type === "dir";
-    const openAction = isDir ? "open-dir" : isMedia(item.name) ? "preview-item" : "edit-item";
+    const openAction = isDir ? "open-dir" : opensInPreview(item.name) ? "preview-item" : "edit-item";
     const ha = this._haClass(item);
     return `
       <div class="fe-tile${isDir ? " is-dir" : ""}${open ? " menu-open" : ""}" ${attr}${isDir ? ` data-action="open-dir"` : ""}>
@@ -1244,10 +1284,10 @@ class HaFileExplorerPanel extends HTMLElement {
       actions.push(["info-folder", "mdi:information-outline", this._t("info")]);
       actions.push(["delete-folder", "mdi:delete", this._t("delete")]);
     } else {
-      if (isMedia(name)) {
+      if (isPreviewable(name)) {
         actions.push([
           "preview-item",
-          isVideo(name) ? "mdi:play-box-outline" : "mdi:image-search",
+          isVideo(name) ? "mdi:play-box-outline" : isMedia(name) ? "mdi:image-search" : "mdi:file-eye-outline",
           this._t("preview"),
         ]);
       }
@@ -1743,48 +1783,82 @@ class HaFileExplorerPanel extends HTMLElement {
       .join("")}</div>`;
   }
 
-  /* ---------- media preview (images and videos) ---------- */
+  /* ---------- media and document preview ---------- */
 
-  /** Previewable media of the current folder, so the dialog can page through them. */
+  /** Everything the dialog can show, so paging walks images, PDFs and sheets in one list. */
   _previewSiblings() {
-    return this._visibleItems().filter((item) => isMedia(item.name));
+    return this._visibleItems().filter((item) => isPreviewable(item.name));
   }
 
   /**
-   * Load one image/video through the `preview` proxy endpoint and show it.
+   * Load one item and show it. Images and videos arrive as an object URL; PDFs
+   * become a blob URL the browser's own viewer can open; Word and Excel keep
+   * their raw bytes and are rendered into the stage after it is mounted.
    *
    * HA auth is a bearer header, so `<img src="/api/...">` would come back 401
-   * from HA's own auth layer: the bytes are fetched with `fetchWithAuth`
-   * instead and shown through an object URL.
+   * from HA's own auth layer: every byte is fetched with `fetchWithAuth`
+   * instead and handed to the element through an object URL.
    */
   async _showPreviewAt(siblings, index) {
     const item = siblings[index];
     if (!item) return;
     const path = joinPath(splitPath(this._path), item.name);
     if (this._rowMenu) this._closeRowMenu();
+    const docKind = documentKind(item.name);
+    const kind = isVideo(item.name) ? "video" : docKind || "image";
+    const previous = this._preview;
+    if (previous && previous.revoke) previous.revoke();
+    const state = {
+      path,
+      name: item.name,
+      size: item.size,
+      index,
+      total: siblings.length,
+      kind,
+      scale: 1,
+      base: null,
+      // SVG in a top-level tab is scriptable, so it never gets "open in a
+      // new tab" — only the raster formats do.
+      svg: kind === "image" && item.name.toLowerCase().endsWith(".svg"),
+    };
+    // Parsing a document holds the whole file in memory, so oversized ones are
+    // offered as a download instead of being fetched twice across the tunnel.
+    if (docKind && Number(item.size) > DOC_PREVIEW_LIMIT) {
+      this._preview = { ...state, tooLarge: true };
+      this._renderPreview();
+      return;
+    }
+    const token = {};
+    this._previewToken = token;
+    this._preview = { ...state, loading: true };
+    this._renderPreview();
     try {
-      const media = await this._api.media(path);
-      const previous = this._preview;
-      if (previous && previous.revoke) previous.revoke();
-      this._preview = {
-        path,
-        name: item.name,
-        size: item.size,
-        index,
-        total: siblings.length,
-        url: media.url,
-        revoke: media.revoke,
-        video: isVideo(item.name),
-        // 1 = fitted into the stage. Wheel zoom multiplies this, and `base`
-        // remembers the fitted pixel width so the math survives re-renders.
-        scale: 1,
-        base: null,
-        // SVG in a top-level tab is scriptable, so it never gets "open in a
-        // new tab" — only the raster formats do.
-        svg: item.name.toLowerCase().endsWith(".svg"),
-      };
+      if (kind === "image" || kind === "video") {
+        const media = await this._api.media(path);
+        if (this._previewToken !== token) {
+          media.revoke();
+          return;
+        }
+        this._preview = { ...state, url: media.url, revoke: media.revoke };
+      } else if (kind === "pdf") {
+        const buffer = await this._api.bytes(path);
+        if (this._previewToken !== token) return;
+        const url = URL.createObjectURL(new Blob([buffer], { type: "application/pdf" }));
+        this._preview = {
+          ...state,
+          url,
+          revoke: () => URL.revokeObjectURL(url),
+        };
+      } else {
+        const buffer = await this._api.bytes(path);
+        if (this._previewToken !== token) return;
+        this._preview = { ...state, buffer };
+      }
       this._renderPreview();
     } catch (err) {
+      if (this._previewToken !== token) return;
+      this._preview = null;
+      this._renderPreview();
       this._toast(err.message || this._t("previewFailed"), "error");
     }
   }
@@ -1806,6 +1880,9 @@ class HaFileExplorerPanel extends HTMLElement {
   _closePreview() {
     if (!this._preview) return;
     if (this._preview.revoke) this._preview.revoke();
+    // Invalidate any fetch still in flight so its late result cannot re-open
+    // the dialog the user just closed.
+    this._previewToken = null;
     this._preview = null;
     this._renderDialog();
   }
@@ -1825,6 +1902,13 @@ class HaFileExplorerPanel extends HTMLElement {
       ? `<button class="fe-preview-nav prev" data-action="preview-prev" title="${esc(this._t("previewPrev"))}" aria-label="${esc(this._t("previewPrev"))}"${preview.index === 0 ? " disabled" : ""}><ha-icon class="fe-ico" icon="mdi:chevron-left"></ha-icon></button>
          <button class="fe-preview-nav next" data-action="preview-next" title="${esc(this._t("previewNext"))}" aria-label="${esc(this._t("previewNext"))}"${preview.index === preview.total - 1 ? " disabled" : ""}><ha-icon class="fe-ico" icon="mdi:chevron-right"></ha-icon></button>`
       : "";
+    // Zoom is image-only; "open in a new tab" makes sense for images and PDFs,
+    // but a docx/xlsx has nothing to open, so its button stays hidden.
+    const showZoom = preview.kind === "image";
+    const showOpen =
+      preview.kind === "pdf"
+        ? Boolean(preview.url)
+        : preview.kind === "image" && !preview.svg;
     root.innerHTML = `
       <div class="fe-preview" data-action="close-preview" role="dialog" aria-modal="true" aria-label="${esc(preview.name)}">
         <div class="fe-preview-bar">
@@ -1835,43 +1919,27 @@ class HaFileExplorerPanel extends HTMLElement {
           }</span>
           <span class="fe-spacer"></span>
           ${
-            preview.video
-              ? ""
-              : this._iconButton(
+            showZoom
+              ? this._iconButton(
                   "preview-zoom",
                   preview.scale !== 1 ? "mdi:fit-to-screen" : "mdi:magnify-plus-outline",
                   preview.scale !== 1 ? this._t("previewFit") : this._t("previewActual")
                 )
+              : ""
           }
-          ${
-            preview.svg
-              ? ""
-              : this._iconButton(
-                  "preview-open",
-                  "mdi:open-in-new",
-                  this._t("previewOpen")
-                )
-          }
+          ${showOpen ? this._iconButton("preview-open", "mdi:open-in-new", this._t("previewOpen")) : ""}
           ${this._iconButton("preview-download", "mdi:download", this._t("download"))}
           ${this._iconButton("close-preview", "mdi:close", this._t("close"))}
         </div>
-        <div class="fe-preview-stage${preview.video ? " is-video" : ""}">
-          ${
-            preview.video
-              ? `<video class="fe-preview-video" src="${esc(
-                  preview.url
-                )}" controls playsinline preload="auto"></video>
-                 <button class="fe-preview-play" data-action="preview-play" title="${esc(
-                   this._t("previewPlay")
-                 )}" aria-label="${esc(this._t("previewPlay"))}"><ha-icon class="fe-ico" icon="mdi:play"></ha-icon></button>`
-              : `<img class="fe-preview-img${preview.scale !== 1 ? " zoomed" : ""}" data-action="preview-zoom" src="${esc(
-                  preview.url
-                )}" alt="${esc(preview.name)}">`
-          }
+        <div class="fe-preview-stage is-${esc(preview.kind)}">
+          ${this._previewStage(preview)}
         </div>
         ${nav}
       </div>`;
     root.classList.add("show");
+    if (preview.kind === "docx" || preview.kind === "sheet") {
+      this._mountDocument(preview);
+    }
     // Mouse wheel zooms the picture around the cursor, like Windows Photos.
     const stage = root.querySelector(".fe-preview-stage");
     if (stage && root.querySelector(".fe-preview-img")) {
@@ -1905,6 +1973,184 @@ class HaFileExplorerPanel extends HTMLElement {
       });
     }
   }
+
+  /**
+   * Stage contents for the current preview. Kept apart from `_renderPreview`
+   * so the bar (zoom / open / download) and the body can evolve separately.
+   */
+  _previewStage(preview) {
+    if (preview.tooLarge) {
+      return `<div class="fe-preview-note">
+        <ha-icon class="fe-ico" icon="mdi:file-alert-outline"></ha-icon>
+        <p>${esc(this._t("previewTooLarge"))}</p>
+        <button class="fe-preview-note-btn" data-action="preview-download">${esc(
+          this._t("download")
+        )}</button>
+      </div>`;
+    }
+    if (preview.loading) {
+      return `<div class="fe-preview-note"><div class="fe-spin"></div><p>${esc(
+        this._t("previewLoadingDoc")
+      )}</p></div>`;
+    }
+    if (preview.kind === "video") {
+      return `<video class="fe-preview-video" src="${esc(
+        preview.url
+      )}" controls playsinline preload="auto"></video>
+        <button class="fe-preview-play" data-action="preview-play" title="${esc(
+          this._t("previewPlay")
+        )}" aria-label="${esc(this._t("previewPlay"))}"><ha-icon class="fe-ico" icon="mdi:play"></ha-icon></button>`;
+    }
+    if (preview.kind === "pdf") {
+      // The browser's bundled viewer: no library, full fidelity, Range-backed.
+      return `<iframe class="fe-preview-frame" src="${esc(preview.url)}" title="${esc(
+        preview.name
+      )}"></iframe>`;
+    }
+    if (preview.kind === "docx" || preview.kind === "sheet") {
+      // docx-preview injects a <style> block; it has to land inside the shadow
+      // root, otherwise the rules never reach the rendered pages.
+      return `<div class="fe-preview-doc"><div class="fe-doc-styles"></div><div class="fe-doc-body"></div></div>`;
+    }
+    return `<img class="fe-preview-img${preview.scale !== 1 ? " zoomed" : ""}" data-action="preview-zoom" src="${esc(
+      preview.url
+    )}" alt="${esc(preview.name)}">`;
+  }
+
+  /**
+   * Render the fetched Word/Excel bytes into the stage. Both libraries are
+   * vendored into `modules/vendor` and load as classic scripts, so they arrive
+   * as globals instead of module imports.
+   */
+  async _mountDocument(preview) {
+    const root = this.shadowRoot.querySelector("#dialog-layer");
+    const body = root && root.querySelector(".fe-doc-body");
+    if (!body) return;
+    try {
+      if (preview.kind === "docx") {
+        // docx-preview reads JSZip off the global scope, so order matters.
+        await loadScript(VENDOR.jszip);
+        await loadScript(VENDOR.docx);
+        if (this._preview !== preview) return;
+        if (!window.docx || typeof window.docx.renderAsync !== "function") {
+          throw new Error(this._t("previewLibMissing"));
+        }
+        await window.docx.renderAsync(
+          preview.buffer,
+          body,
+          root.querySelector(".fe-doc-styles"),
+          {
+            className: "docx",
+            inWrapper: true,
+            breakPages: true,
+            ignoreWidth: false,
+            ignoreHeight: false,
+            renderHeaders: true,
+            renderFooters: true,
+            useBase64URL: true,
+          }
+        );
+        if (this._preview !== preview) return;
+        return;
+      }
+      await loadScript(VENDOR.xlsx);
+      if (this._preview !== preview) return;
+      this._mountSheet(preview, body);
+    } catch (err) {
+      if (this._preview !== preview) return;
+      body.innerHTML = `<div class="fe-preview-err">${esc(
+        (err && err.message) || this._t("previewFailed")
+      )}</div>`;
+    }
+  }
+
+  /** Excel: sheet tabs on top, then the grid, capped so a huge book still renders. */
+  _mountSheet(preview, body) {
+    if (!window.XLSX) throw new Error(this._t("previewLibMissing"));
+    let book = preview.workbook;
+    if (!book) {
+      if (/\.(csv|tsv)$/i.test(preview.name)) {
+        book = window.XLSX.read(this._decodeText(preview.buffer), {
+          type: "string",
+          raw: false,
+        });
+      } else {
+        book = window.XLSX.read(new Uint8Array(preview.buffer), { type: "array" });
+      }
+      preview.workbook = book;
+    }
+    const names = book.SheetNames || [];
+    if (!names.length) throw new Error(this._t("previewFailed"));
+    const active = names.includes(preview.sheet) ? preview.sheet : names[0];
+    preview.sheet = active;
+    const tabs =
+      names.length > 1
+        ? `<div class="fe-sheet-tabs">${names
+            .map(
+              (name) =>
+                `<button class="fe-sheet-tab${name === active ? " active" : ""}" data-action="sheet-tab" data-sheet="${esc(
+                  name
+                )}">${esc(name)}</button>`
+            )
+            .join("")}</div>`
+        : "";
+    body.innerHTML = `${tabs}<div class="fe-sheet-scroll">${this._sheetTable(
+      book.Sheets[active]
+    )}</div>`;
+  }
+
+  /** Grid for one worksheet: column letters on top, row numbers down the side. */
+  _sheetTable(ws) {
+    const ref = ws && ws["!ref"];
+    if (!ref) {
+      return `<div class="fe-preview-note"><p>${esc(this._t("previewEmptySheet"))}</p></div>`;
+    }
+    const XLSX = window.XLSX;
+    const range = XLSX.utils.decode_range(ref);
+    const totalRows = range.e.r - range.s.r + 1;
+    const totalCols = range.e.c - range.s.c + 1;
+    const rows = Math.min(totalRows, SHEET_MAX_ROWS);
+    const cols = Math.min(totalCols, SHEET_MAX_COLS);
+    const truncated = rows < totalRows || cols < totalCols;
+    // Read cells one by one instead of `sheet_to_json`: the raw cell carries
+    // the formatted text (`w`), the numeric flag and the formula, and a
+    // formula without a cached result should still say something.
+    const cellText = (cell) => {
+      if (!cell) return { text: "", numeric: false };
+      if (cell.w != null && cell.w !== "") return { text: String(cell.w), numeric: cell.t === "n" };
+      if (cell.v != null) return { text: String(cell.v), numeric: cell.t === "n" };
+      if (cell.f) return { text: `=${cell.f}`, numeric: false };
+      return { text: "", numeric: false };
+    };
+    const head = [`<tr><th class="fe-sheet-corner"></th>`];
+    for (let c = 0; c < cols; c += 1) head.push(`<th>${XLSX.utils.encode_col(range.s.c + c)}</th>`);
+    head.push("</tr>");
+    const body = [];
+    for (let r = range.s.r; r <= range.s.r + rows - 1; r += 1) {
+      const cells = [`<tr><th class="fe-sheet-rownum">${r + 1}</th>`];
+      for (let c = range.s.c; c <= range.s.c + cols - 1; c += 1) {
+        const { text, numeric } = cellText(ws[XLSX.utils.encode_cell({ r, c })]);
+        cells.push(`<td${numeric ? ' class="is-num"' : ""}>${esc(text)}</td>`);
+      }
+      cells.push("</tr>");
+      body.push(cells.join(""));
+    }
+    return `${truncated ? `<p class="fe-sheet-note">${esc(this._t("previewSheetTruncated"))}</p>` : ""}
+      <table class="fe-sheet-table"><thead>${head.join("")}</thead><tbody>${body.join(
+      ""
+    )}</tbody></table>`;
+  }
+
+  /** UTF-8 first, GB18030 as the fallback for CSVs exported by Chinese Excel. */
+  _decodeText(buffer) {
+    const bytes = new Uint8Array(buffer);
+    try {
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch (_err) {
+      return new TextDecoder("gb18030").decode(bytes);
+    }
+  }
+
 
   /**
    * Scale the preview image. `scale` is relative to the fitted size (1 = fit),
@@ -1963,7 +2209,7 @@ class HaFileExplorerPanel extends HTMLElement {
 
   _onPreviewWheel(event) {
     const preview = this._preview;
-    if (!preview || preview.video || !event.deltaY) return;
+    if (!preview || preview.kind !== "image" || !event.deltaY) return;
     event.preventDefault();
     // Exponential so every notch feels the same at any zoom level.
     const factor = Math.exp(-event.deltaY * 0.0022);
@@ -1975,7 +2221,7 @@ class HaFileExplorerPanel extends HTMLElement {
 
   _togglePreviewZoom() {
     const preview = this._preview;
-    if (!preview || preview.video) return;
+    if (!preview || preview.kind !== "image") return;
     if (preview.scale !== 1) {
       this._applyPreviewScale(1);
       return;
@@ -2260,6 +2506,9 @@ class HaFileExplorerPanel extends HTMLElement {
               (el.classList.contains("fe-preview-bar") ||
                 el.classList.contains("fe-preview-img") ||
                 el.classList.contains("fe-preview-video") ||
+                el.classList.contains("fe-preview-frame") ||
+                el.classList.contains("fe-preview-doc") ||
+                el.classList.contains("fe-preview-note") ||
                 el.classList.contains("fe-preview-nav") ||
                 el.classList.contains("fe-preview-play"))
           );
@@ -2278,6 +2527,16 @@ class HaFileExplorerPanel extends HTMLElement {
       case "preview-next":
         this._previewStep(1);
         break;
+      case "sheet-tab": {
+        const sheet = node.dataset.sheet || "";
+        const preview = this._preview;
+        const body =
+          preview && this.shadowRoot.querySelector("#dialog-layer .fe-doc-body");
+        if (!preview || !body || !sheet) break;
+        preview.sheet = sheet;
+        this._mountSheet(preview, body);
+        break;
+      }
       case "preview-zoom": {
         this._togglePreviewZoom();
         break;
