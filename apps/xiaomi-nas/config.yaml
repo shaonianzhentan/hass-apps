@@ -11,9 +11,10 @@ boot: auto
 host_network: true
 ingress: true
 ingress_port: 8109
-# 不再声明 panel_icon / panel_title：侧边栏入口交给 configuration.yaml 里的
-# panel_custom（embed_iframe: false），否则侧边栏会出现两条同名条目。
-# Ingress 仍在，从「设置 → 加载项 → 打开 WEB UI」进，扫码绑定走那里。
+# 侧边栏入口：靠这两项由 HA 自动登记一条 Ingress 面板，装完重启就有，
+# 用户不用碰 configuration.yaml、也不用装别的集成。
+panel_icon: mdi:nas
+panel_title: 小米智能存储
 watchdog: "tcp://[HOST]:[PORT:8109]"
 # 配置只有面板账号密码两项。
 # 小米账号（cuser / service_token / ssecurity / did / model / uid）靠扫码自动获取，写 /data/nas-auth.json；

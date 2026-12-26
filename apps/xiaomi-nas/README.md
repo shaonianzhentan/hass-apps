@@ -7,7 +7,7 @@
 
 | 入口 | 位置 | 用途 |
 |---|---|---|
-| 侧边栏面板 | HA 侧边栏「小米 NAS」（Ingress，`:8109`） | 图形化浏览 / 上传 / 下载 / 在线编辑 / 预览 / 重命名 / 删除 |
+| 侧边栏面板 | HA 侧边栏「小米智能存储」（Ingress，`:8109`） | 图形化浏览 / 上传 / 下载 / 在线编辑 / 预览 / 重命名 / 删除 |
 | HTTP 接口 | `:8109/api/*` | 给插件、automation、RESTful 用 |
 | WebDAV | `:5005` | 给 Windows 映射、Infuse、文件管理器用 |
 
@@ -77,7 +77,7 @@ SDK 与厂商库一起放 `/system/lib64`，跟容器自己的 musl 完全隔离
 
 不用手抄 `cuser` / `service_token` / `ssecurity`。界面是两段式：**先登录面板，登录后才谈绑定**。
 
-1. 打开侧边栏「小米 NAS」，用 `auth_user` / `auth_password` 登录
+1. 打开侧边栏「小米智能存储」，用 `auth_user` / `auth_password` 登录
 2. 登录通过后检查绑定状态：
    - 没绑定 → 停在「绑定小米账号」页，自动出二维码
    - 已绑定 → 直接进文件管理器
@@ -120,7 +120,7 @@ SDK 与厂商库一起放 `/system/lib64`，跟容器自己的 musl 完全隔离
 
 ## 侧边栏面板
 
-从 HA 侧边栏点「小米 NAS」进入，界面是文件管理器形态：
+从 HA 侧边栏点「小米智能存储」进入，界面是文件管理器形态：
 
 - 顶栏：新建文件、新建文件夹、平铺/列表切换、显示大小与时间、刷新、上传队列
 - 面包屑导航 + 搜索框（按名称过滤当前目录）
@@ -136,48 +136,29 @@ SDK 与厂商库一起放 `/system/lib64`，跟容器自己的 musl 完全隔离
 不解析（改了只提示下载），PDF 不受此限；`.doc/.xls/.ppt` 这类二进制老格式浏览器端无法渲染，
 同理给下载。Excel 公式按文件里的缓存值显示，缓存值缺失（有些程序导出时不留）才退回显示公式文本。
 
-Word 和 Excel/CSV 的渲染跑在 `app/static/viewer.html` 这个同源 iframe 沙箱里：面板本身是不带
-iframe 的自定义元素，脚本和 HA 主页面共用一个 `window`，直接加载上面三个库会把 `XLSX`、`JSZip`、
-`docx` 挂到 HA 的全局上，跟别的卡片撞名（`JSZip` 尤其常见）且常驻不回收。放进 iframe 后这三个库
-只活在那个文档里，预览关闭即销毁。PDF 不需要沙箱——本来就是 `<iframe src="blob:">` 交给浏览器
-自带阅读器；文本编辑器只用到几十 KB 的 Prism，留在面板内。
+Word 和 Excel/CSV 的库（SheetJS / JSZip / docx-preview）是页面内懒加载的经典脚本：第一次双击
+`.xlsx` 或 `.docx` 才去 `static/modules/vendor/` 取，浏览图片、视频、PDF 都不会碰到。整套面板
+跑在 Ingress 的 iframe 里，这些库只挂在自己这个文档的 `window` 上，HA 主页面看不到。
+PDF 不需要任何库，交给浏览器自带阅读器（`<iframe src="blob:">`）；文本编辑器只用几十 KB 的 Prism。
 
-## 用面板方式打开（没有 HA 的顶栏）
+## 打开方式
 
-默认入口是 Ingress：HA 把加载项塞进一个 iframe，页面上那行「小米 NAS」标题由 HA 自己画，
-手机窄屏下尤其明显。如果不想要那行、想让文件管理器自己占满整页，可以把它注册成一个 HA 自定义面板：
+装好加载项、重启 HA，侧边栏会自动出现一条「小米智能存储」。它由 `config.yaml` 里的
+`panel_icon` / `panel_title` 登记，走 Ingress —— **不用改 `configuration.yaml`，也不用另装集成**。
 
-如果 `configuration.yaml` 里**已经有** `panel_custom:` 这一段（别的项目在用），不要写第二个
-`panel_custom:` 键，只把下面这个列表项追加到已有列表里：
+这个入口的行为：
 
-```yaml
-# configuration.yaml
-panel_custom:
-  - name: xiaomi-nas-app
-    url_path: xiaomi-nas            # 侧边栏链接变成 /xiaomi-nas；与已有条目重名就换一个
-    sidebar_title: 小米 NAS
-    sidebar_icon: mdi:nas
-    module_url: http://<你的 HA 地址>:8109/static/panel.js
-    embed_iframe: false             # 关键：面板就是 HA 页面里的元素，不是 iframe
-    trust_external_script: true     # 脚本来自加载项，不是 HA 自己的前端
-    require_admin: true             # 文件管理器属于敏感功能，只给管理员看
-```
-
-改完重启 HA，侧边栏会多一个「小米 NAS」。这个入口的行为：
-
-- 页面上不再有 HA 的标题栏，整页归文件管理器，顶栏高度自动对齐侧边栏；
-- 手机窄屏下顶栏左侧出现菜单键，点它开 HA 侧边栏（事件按 HA 的 `hass-toggle-menu` 往上抛）；
+- 进去是整屏文件管理器。加载项里的 `bootstrap.js` 用同源 `parent` 把外层 `hass-subpage` 的标题栏
+  隐掉（`--header-height` 归零 + `.toolbar` 隐藏），所以看不到 HA 自己画的那行「小米智能存储」；
+- 手机窄屏下左上有菜单键，点它开 HA 侧边栏（`hass-toggle-menu` 事件转发到外层 document）；
 - 第一次进要输一次面板账号密码（就是 `auth_user` / `auth_password`），之后记住；
-- 已经绑定过设备就直接是文件列表，没绑定则给一个「打开绑定页」的按钮跳到扫码流程。
-- 侧边栏只有这一条：`config.yaml` 里不再写 `panel_icon` / `panel_title`，避免 Ingress 也登记一条同名条目。
+- 已经绑定过设备就直接是文件列表，没绑定则停在扫码页。
 
-`module_url` 里的 `8109` 是加载项的监听端口。HA 页面是 `https://` 时，浏览器会拦 `http://…:8109`
-这种混合内容，那种情况下需要自己给 8109 套一层 https 反代，再把 `module_url` 指到反代地址。
+从「设置 → 加载项 → 小米 NAS → 打开 WEB UI」进的是同一个页面。
 
-Ingress 仍然开着，只是不再占侧边栏：从「设置 → 加载项 → 小米 NAS → 打开 WEB UI」进，
-扫码绑定这类设置流程走那里更省事。面板模式下跨源请求靠 `Authorization: Basic`，不依赖 Cookie，
-所以加载项的接口回显了 CORS 头（`Access-Control-Expose-Headers` 带上 `Content-Range` 等，
-视频和 PDF 要 Range）。
+页面与接口都在 Ingress 前缀下，同源，不依赖 Cookie。接口同时也回显 CORS 头
+（`Access-Control-Expose-Headers` 带上 `Content-Range` 等），方便直接把 8109 暴露给别的页面调，
+视频和 PDF 靠 Range 播放。
 
 ## HTTP 接口
 

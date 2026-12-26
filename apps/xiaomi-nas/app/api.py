@@ -50,14 +50,13 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         LOGGER.debug("%s - %s", self.address_string(), fmt % args)
 
-    # ---------- 跨源（panel_custom 用） ----------
+    # ---------- CORS ----------
     def end_headers(self):
         """给每个应答补 CORS 头。
 
-        面板既能以 Ingress（同源 iframe）方式打开，也能以 HA 自定义面板
-        （panel_custom，embed_iframe: false）直接从 8109 取数据；后者是同主机
-        不同端口，浏览器按跨源处理，所以这里回显 Origin。认证仍走 Basic 头，
-        不依赖 Cookie，因此不需要 Allow-Credentials。
+        入口是 Ingress（同源 iframe），本身不需要 CORS；但 8109 也可能被别的
+        页面直接调（同主机不同端口，浏览器按跨源处理），所以这里回显 Origin。
+        认证仍走 Basic 头，不依赖 Cookie，因此不需要 Allow-Credentials。
         """
         origin = self.headers.get("Origin")
         if origin:

@@ -9,8 +9,8 @@ const API = "api"; // 相对路径：兼容 Ingress 前缀
 
 export function createApi(hass) {
   const root = ((hass && hass.rootPath) || "/pool0/data").replace(/\/+$/, "");
-  // panel_custom（非 iframe）时页面在 HA 上，接口在 8109，必须用绝对地址；
-  // Ingress 与独立打开时这里为空，继续用相对路径。
+  // 本加载项只走 Ingress，宿主不注入 apiBase，所以这里用相对路径；
+  // 留这个口子是为了页面被别的端口直接引用时还能指到 8109。
   const base = String((hass && hass.apiBase) || "").replace(/\/+$/, "");
   const fetchWithAuth =
     hass && typeof hass.fetchWithAuth === "function"
