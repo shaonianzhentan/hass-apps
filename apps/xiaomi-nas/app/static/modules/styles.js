@@ -780,7 +780,7 @@ textarea.fe-code::selection { color: transparent; background: color-mix(in srgb,
 }
 .fe-ws-tab-x:hover { background: var(--fe-hover); }
 .fe-ws-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fe-accent); display: block; }
-.fe-ws-editor { flex: 1; min-height: 0; }
+.fe-ws-editor { position: relative; flex: 1; min-height: 0; }
 .fe-ws-status {
   height: 26px; flex: 0 0 26px; display: flex; align-items: center; justify-content: space-between;
   padding: 0 14px; font-size: var(--fe-font-xs); color: var(--fe-sub);
@@ -799,4 +799,14 @@ textarea.fe-code::selection { color: transparent; background: color-mix(in srgb,
     display: block; position: absolute; inset: 0; z-index: 15; background: rgba(0, 0, 0, .45);
   }
 }
-`;
+  /* Monaco 首次加载约 12 MB，等待期间给个转圈，避免一片空白 */
+  .fe-ws-loading {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    gap: 10px; color: var(--secondary-text-color, #9aa0a6); font-size: 13px; background: #1b1d23;
+  }
+  .fe-ws-spin {
+    width: 16px; height: 16px; border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, .18); border-top-color: #4c8dff;
+    animation: fe-ws-spin .8s linear infinite;
+  }
+  @keyframes fe-ws-spin { to { transform: rotate(360deg); } }`;

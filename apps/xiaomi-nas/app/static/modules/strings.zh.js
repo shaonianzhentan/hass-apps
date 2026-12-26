@@ -132,6 +132,7 @@ export const ZH = {
   explorer: "资源管理器",
   empty_dir: "这里是空的",
   line_one: "行 1，列 1",
+  editor_loading: "正在准备编辑器…首次加载约 12 MB",
   line_col: "行 {line}，列 {column}",
   unsaved_title: "有未保存的修改",
   unsaved_body: "当前文件改过但还没保存，要保存吗？",

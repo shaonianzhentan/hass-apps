@@ -1,5 +1,5 @@
 name: 小米 NAS
-version: "0.13.0"
+version: "0.13.1"
 slug: "xiaomi-nas"
 description: 用小米 P2P 隧道把小米智能存储接进 Home Assistant：文件管理器（浏览/上传/下载/在线编辑/预览/压缩解压）+ WebDAV + HTTP 接口，无需局域网、无需开电脑客户端。装好只需设一个面板密码、扫码绑定小米账号，设备口令由加载项自动读取，不用手填
 url: https://github.com/shaonianzhentan/hass-apps/tree/main/apps/xiaomi-nas

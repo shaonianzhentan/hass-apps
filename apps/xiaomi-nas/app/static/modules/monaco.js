@@ -174,6 +174,7 @@ export async function createEditor(shadow, container, options) {
     options.value || "",
     options.language || "plaintext"
   );
+  container.innerHTML = "";
   const editor = monaco.editor.create(container, {
     model,
     theme: "xiaomi-nas",

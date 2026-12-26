@@ -1614,6 +1614,7 @@ class XiaomiNasFilePanel extends HTMLElement {
 
   async _mountMonaco() {
     const host = this.shadowRoot.querySelector("#ws-editor");
+    if (host) host.innerHTML = `<div class="fe-ws-loading"><span class="fe-ws-spin"></span><span>${esc(this._t("editorLoading"))}</span></div>`;
     if (!host || !this._editor) return;
     try {
       this._mon = await createEditor(this.shadowRoot, host, {
@@ -1837,6 +1838,10 @@ class XiaomiNasFilePanel extends HTMLElement {
 
   /** Rewrite the buffer in place; a failed parse only reports, never edits. */
   _formatDoc() {
+    if (!this._mon) {
+      this._toast(this._t("editorLoading"));
+      return;
+    }
     const name = this._editor.name;
     if (!lintKind(name)) {
       this._toast(this._t("formatUnsupported"));
