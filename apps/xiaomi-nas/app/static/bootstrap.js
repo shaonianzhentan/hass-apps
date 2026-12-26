@@ -1,5 +1,5 @@
 /**
- * 小米存储面板的宿主脚本。
+ * 小米 NAS面板的宿主脚本。
  *
  * 三段式：
  *   1) 登录（面板账号密码 auth_user / auth_password）
@@ -9,13 +9,13 @@
  * - 所有数据请求走 Basic 认证，凭据存在 localStorage
  * - 资源与接口都用相对路径，兼容 HA Ingress 的前缀
  */
-import "./ha-file-explorer.js";
+import "./xiaomi-nas.js";
 import { MDI } from "./modules/mdi-icons.js";
 
 const STORE_KEY = "xiaomi-nas-auth";
 const FALLBACK_ICON = MDI.file || "";
 
-/* ---------- 轻量 <ha-icon>：不依赖 HA 前端 ---------- */
+/* ---------- 轻量 <xiaomi-nas-icon>：不依赖 HA 前端 ---------- */
 class HaIconLite extends HTMLElement {
   static get observedAttributes() {
     return ["icon"];
@@ -32,8 +32,74 @@ class HaIconLite extends HTMLElement {
     this.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${d}"></path></svg>`;
   }
 }
-if (!customElements.get("ha-icon")) {
-  customElements.define("ha-icon", HaIconLite);
+if (!customElements.get("xiaomi-nas-icon")) {
+  customElements.define("xiaomi-nas-icon", HaIconLite);
+}
+
+/* ---------- 外壳桥：Ingress iframe → 外层 HA 页面（同源） ---------- */
+function hostDocument() {
+  try {
+    return (window.frameElement && window.frameElement.ownerDocument) || null;
+  } catch (_err) {
+    return null;
+  }
+}
+
+function hostHass() {
+  try {
+    const ha = hostDocument().querySelector("home-assistant");
+    return (ha && ha.hass) || null;
+  } catch (_err) {
+    return null;
+  }
+}
+
+/**
+ * Hide the host `hass-subpage` title bar so the iframe fills the panel.
+ *
+ * Walks up from our own frame instead of hard-coding the outer element chain:
+ * the subpage sizes `.content` with `--header-height`, so zeroing that
+ * variable and hiding `.toolbar` is enough — no forced iframe height needed.
+ */
+function hideHostChrome(tries = 5) {
+  try {
+    let node = window.frameElement;
+    while (node) {
+      const root = node.getRootNode();
+      if (!root || !root.host) break;
+      const host = root.host;
+      if (host.tagName === "HASS-SUBPAGE") {
+        host.style.setProperty("--header-height", "0px");
+        const bar = host.shadowRoot.querySelector(".toolbar");
+        if (bar) bar.style.display = "none";
+        return;
+      }
+      node = host;
+    }
+  } catch (_err) {
+    return;
+  }
+  if (tries > 0) setTimeout(() => hideHostChrome(tries - 1), 200);
+}
+
+/**
+ * Events a page can only fire inside its own frame are replayed on the host
+ * document, where `home-assistant-main` listens for them.
+ */
+function relayHostEvents() {
+  document.addEventListener("hass-toggle-menu", (event) => {
+    try {
+      hostDocument().dispatchEvent(
+        new CustomEvent("hass-toggle-menu", {
+          bubbles: true,
+          composed: true,
+          detail: { open: Boolean(event.detail && event.detail.open) },
+        })
+      );
+    } catch (_err) {
+      /* 忽略 */
+    }
+  });
 }
 
 /* ---------- 认证 ---------- */
@@ -140,12 +206,11 @@ function enter(rootPath) {
   if (mounted) return;
   mounted = true;
 
-  const host = document.createElement("ha-file-explorer-panel");
-  host.hass = {
-    language: navigator.language || "zh-Hans",
-    rootPath: rootPath || "/pool0/data",
-    fetchWithAuth: (path, init) => authedFetch(path, init),
-  };
+  const host = document.createElement("xiaomi-nas-panel");
+  const outer = hostHass();
+  host.hass = Object.create(outer || {});
+  host.hass.rootPath = rootPath || "/pool0/data";
+  host.hass.fetchWithAuth = (path, init) => authedFetch(path, init);
   host._path = "/";
   host.narrow = window.innerWidth < 1000;
   $app.appendChild(host);
@@ -398,6 +463,8 @@ if ($davLogout) {
 
 /* ---------- 启动 ---------- */
 (async function boot() {
+  hideHostChrome();
+  relayHostEvents();
   const saved = localStorage.getItem(STORE_KEY);
   if (saved) {
     try {

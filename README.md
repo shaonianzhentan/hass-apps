@@ -16,7 +16,7 @@ https://github.com/shaonianzhentan/hass-apps
 | --- | --- | --- | --- |
 | frpc 客户端 | `apps/frpc` | 0.5.0 | 单服务端多代理的 frp 客户端，带面板 |
 | 浏览器凭据库 | `apps/browser-vault` | 0.1.0 | 一份共享浏览器，按需启动、扫码登录、对外按域名给 cookie |
-| 小米智能存储网关 | `apps/xiaomi-nas` | 0.1.0 | P2P 隧道把小米智能存储接进 HA，提供文件列表 / 上传 / 下载 |
+| 小米 NAS | `apps/xiaomi-nas` | 0.11.0 | P2P 隧道把小米智能存储接进 HA：文件管理器（浏览/上传/下载/在线编辑/预览/压缩解压）+ WebDAV + HTTP 接口 |
 
 ## 目录约定
 

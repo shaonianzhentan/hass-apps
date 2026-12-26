@@ -1,5 +1,5 @@
 /**
- * 小米存储加载项的 API 适配层。
+ * 小米 NAS加载项的 API 适配层。
  *
  * 复用 ha_file_explorer 的界面组件，但数据源换成本加载项的 /api/*。
  * 组件看到的是以 "/" 为根的虚拟树，内部再映射到设备上的 root_path（默认 /pool0/data）。
@@ -9,11 +9,13 @@ const API = "api"; // 相对路径：兼容 Ingress 前缀
 
 export function createApi(hass) {
   const root = ((hass && hass.rootPath) || "/pool0/data").replace(/\/+$/, "");
+  // panel_custom（非 iframe）时页面在 HA 上，接口在 8109，必须用绝对地址；
+  // Ingress 与独立打开时这里为空，继续用相对路径。
+  const base = String((hass && hass.apiBase) || "").replace(/\/+$/, "");
   const fetchWithAuth =
     hass && typeof hass.fetchWithAuth === "function"
       ? hass.fetchWithAuth
       : (path, init) => fetch(path, init);
-
   const toReal = (path) => {
     if (!path || path === "/") return root;
     const clean = String(path).replace(/^\/+/, "");
@@ -22,7 +24,9 @@ export function createApi(hass) {
 
   const url = (action, params) => {
     const qs = new URLSearchParams(params || {}).toString();
-    return qs ? `${API}/${action}?${qs}` : `${API}/${action}`;
+    const path = `${API}/${action}`;
+    const full = base ? `${base}/${path}` : path;
+    return qs ? `${full}?${qs}` : full;
   };
 
   const readJson = async (res) => {

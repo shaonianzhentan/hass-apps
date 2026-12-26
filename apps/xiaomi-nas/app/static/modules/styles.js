@@ -86,7 +86,7 @@ button { cursor: pointer; }
   display: inline-flex; align-items: center; justify-content: center;
   width: 18px; height: 18px; flex: none;
 }
-ha-icon.fe-ico { --mdc-icon-size: 18px; }
+xiaomi-nas-icon.fe-ico { --mdc-icon-size: 18px; }
 
 .fe-list {
   scrollbar-width: thin;
@@ -159,7 +159,7 @@ ha-icon.fe-ico { --mdc-icon-size: 18px; }
 .fe-btn.primary:hover { filter: brightness(1.08); }
 .fe-btn.danger { background: var(--fe-danger); border-color: transparent; color: #fff; }
 .fe-btn .fe-ico { width: 16px; height: 16px; }
-ha-icon.fe-btn-ico { --mdc-icon-size: 16px; }
+xiaomi-nas-icon.fe-btn-ico { --mdc-icon-size: 16px; }
 
 .fe-icon-btn {
   display: inline-flex; align-items: center; justify-content: center;
@@ -169,7 +169,7 @@ ha-icon.fe-btn-ico { --mdc-icon-size: 16px; }
 }
 .fe-icon-btn:hover, .fe-icon-btn:active { background: var(--fe-hover); }
 .fe-icon-btn .fe-ico { width: 20px; height: 20px; }
-ha-icon.fe-icon-btn-ico { --mdc-icon-size: 20px; }
+xiaomi-nas-icon.fe-icon-btn-ico { --mdc-icon-size: 20px; }
 
 /* Windows 11 search box: hairline border, accent underline when focused.
    It sits at the far right of the address bar, so it never grows. */
@@ -266,7 +266,7 @@ ha-icon.fe-icon-btn-ico { --mdc-icon-size: 20px; }
   backdrop-filter: blur(8px);
 }
 .fe-drop .fe-ico { width: 34px; height: 34px; color: var(--fe-accent); }
-ha-icon.fe-drop .fe-ico, .fe-drop ha-icon { --mdc-icon-size: 34px; }
+xiaomi-nas-icon.fe-drop .fe-ico, .fe-drop xiaomi-nas-icon { --mdc-icon-size: 34px; }
 
 .fe-page-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex: 0 1 auto; }
 .fe-page-title h2 {
@@ -290,7 +290,7 @@ ha-icon.fe-drop .fe-ico, .fe-drop ha-icon { --mdc-icon-size: 34px; }
 .fe-view-btn:hover { background: var(--fe-hover); color: var(--fe-text); }
 .fe-view-btn.active { background: color-mix(in srgb, var(--fe-accent) 14%, transparent); color: var(--fe-accent); }
 .fe-view-btn .fe-ico { width: 16px; height: 16px; }
-ha-icon.fe-view-btn .fe-ico, .fe-view-btn ha-icon { --mdc-icon-size: 16px; }
+xiaomi-nas-icon.fe-view-btn .fe-ico, .fe-view-btn xiaomi-nas-icon { --mdc-icon-size: 16px; }
 
 /* Full-bleed: the list is the content area itself, so it carries no outer
    margin, no card frame and no radius - rows reach the panel edges. */
@@ -318,7 +318,7 @@ ha-icon.fe-view-btn .fe-ico, .fe-view-btn ha-icon { --mdc-icon-size: 16px; }
 .fe-tile:active { background: color-mix(in srgb, var(--fe-text) 12%, transparent); }
 .fe-tile.menu-open { background: var(--fe-hover); }
 .fe-tile-ico { color: var(--fe-icon); flex: none; width: 46px; height: 46px; }
-ha-icon.fe-tile-ico { --mdc-icon-size: 46px; }
+xiaomi-nas-icon.fe-tile-ico { --mdc-icon-size: 46px; }
 .fe-tile-ico .fe-ico { width: 46px; height: 46px; }
 .fe-tile-name {
   flex: none; font-size: var(--fe-font-s); line-height: 1.3; max-width: 100%; cursor: pointer; word-break: break-all;
@@ -336,7 +336,7 @@ ha-icon.fe-tile-ico { --mdc-icon-size: 46px; }
 @media (hover: none) { .fe-tile-menu { opacity: 1; } }
 .fe-tile-menu .fe-row-menu-btn { width: 26px; height: 26px; }
 .fe-tile-menu .fe-row-menu-btn .fe-ico { width: 16px; height: 16px; }
-ha-icon.fe-wrap-ico { --mdc-icon-size: 16px; }
+xiaomi-nas-icon.fe-wrap-ico { --mdc-icon-size: 16px; }
 
 /* Details rows: fixed columns like the Win11 details view. */
 .fe-row {
@@ -375,7 +375,7 @@ ha-icon.fe-wrap-ico { --mdc-icon-size: 16px; }
 .fe-brand-slot img.fe-brand-ico { width: 100%; height: 100%; object-fit: contain; border-radius: 4px; }
 .fe-brand-slot[data-loaded="1"] .fe-brand-ghost { display: none; }
 .fe-row-ico .fe-ico { width: 22px; height: 22px; }
-ha-icon.fe-row-ico { --mdc-icon-size: 22px; }
+xiaomi-nas-icon.fe-row-ico { --mdc-icon-size: 22px; }
 .fe-row-name {
   font-size: var(--fe-font-m); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   min-width: 0; cursor: pointer;
@@ -669,6 +669,7 @@ textarea.fe-code::selection { color: transparent; background: color-mix(in srgb,
   display: block; width: 100%; height: 100%; border: 0; background: #fff;
 }
 .fe-preview-doc { min-height: 100%; }
+/* docx-preview 把注入的 <style> 放进这个容器；它本身不显示，只负责让规则生效。 */
 .fe-doc-styles { display: none; }
 .fe-preview-stage.is-docx .fe-doc-body { padding: 16px; }
 /* docx-preview ships its own wrapper; only the page shadow is ours. */

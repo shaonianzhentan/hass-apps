@@ -1,11 +1,11 @@
-/** 简体中文语言包（与 strings.en.js 键一一对应）。 */
+/** 简体中文语言包（界面唯一语言）。 */
 export const ZH = {
-  title: "小米存储",
+  title: "小米 NAS",
   file: "文件",
   folder: "文件夹",
   files: "文件",
-  ha_root: "小米存储",
-  home: "小米存储",
+  ha_root: "小米 NAS",
+  home: "小米 NAS",
   up: "上一级",
   refresh: "刷新",
   grid_view: "平铺",

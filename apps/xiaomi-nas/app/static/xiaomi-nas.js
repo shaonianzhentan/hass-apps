@@ -2,7 +2,7 @@
  * File Explorer — a native Home Assistant custom panel.
  *
  * HA loads this file as an ES module (<script type="module">) and then creates
- * <ha-file-explorer-panel>, setting the hass / panel / narrow / route properties.
+ * <xiaomi-nas-panel>, setting the hass / panel / narrow / route properties.
  * The layout follows Windows 11 Explorer: a compact command bar, an address
  * bar of breadcrumbs and one merged list where folders sit right above files.
  */
@@ -35,7 +35,7 @@ import {
   splitPath,
 } from "./modules/format.js";
 
-const TAG = "ha-file-explorer-panel";
+const TAG = "xiaomi-nas-panel";
 
 /**
  * Documents above this size are not parsed in the browser: the whole file has
@@ -51,8 +51,11 @@ const SHEET_MAX_COLS = 60;
 /**
  * Preview libraries are vendored rather than pulled from a CDN, so the panel
  * keeps working on a NAS with no internet. They are classic scripts that
- * publish globals, and they are only fetched the first time a document needs
- * them — nobody pays 950 KB for SheetJS just to browse photos.
+ * publish globals on this window, and they are only fetched the first time a
+ * document needs them — nobody pays 950 KB for SheetJS just to browse photos.
+ *
+ * The panel runs inside the Ingress iframe, so those globals stay in our own
+ * document; HA's page never sees them.
  */
 const VENDOR = {
   jszip: "static/modules/vendor/jszip.min.js",
@@ -240,7 +243,7 @@ const BRAND_LOCAL_AFTER_MS = 1200;
 // writes into the folder, and re-walking on every visit would be waste.
 const FOLDER_SIZE_TTL_MS = 30000;
 
-class HaFileExplorerPanel extends HTMLElement {
+class XiaomiNasFilePanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
@@ -248,7 +251,7 @@ class HaFileExplorerPanel extends HTMLElement {
     this._hass = undefined;
     this._panel = undefined;
     this._api = undefined;
-    this._i18n = undefined;
+    this._i18n = createI18n();
     this._path = "";
     this._items = [];
     this._view = "list";
@@ -289,16 +292,12 @@ class HaFileExplorerPanel extends HTMLElement {
 
   /* Properties set by ha-panel-custom. */
   set hass(value) {
-    const previousLanguage = this._hass && this._hass.language;
     const previousSidebar = this._sidebarState();
     this._hass = value;
     this._api = createApi(value);
     if (!this._ready) return;
     if (!this._loadStarted && value) this._load();
     if (previousSidebar !== this._sidebarState()) this._renderTopbar();
-    if (previousLanguage === (value && value.language)) return;
-    this._setI18n(value);
-    this._onTranslationsReady();
   }
 
   get hass() {
@@ -334,38 +333,10 @@ class HaFileExplorerPanel extends HTMLElement {
   connectedCallback() {
     if (this._ready) return;
     this._ready = true;
-    this._setI18n(this._hass);
     if (!this._api) this._api = createApi(this._hass);
     this._buildShell();
     this._render();
-    this._shellReady = true;
-    if (this._pendingI18n) {
-      this._pendingI18n = false;
-      this._onTranslationsReady();
-    }
     if (this._hass) this._load();
-  }
-
-  /** Replace the translator, invalidating the previous async load. */
-  _setI18n(hass) {
-    if (this._i18n && typeof this._i18n.dispose === "function") this._i18n.dispose();
-    this._i18n = createI18n(hass, () => this._onTranslationsReady());
-  }
-
-  /** Repaint text once HA translations arrive; the editor keeps its cursor. */
-  _onTranslationsReady() {
-    if (!this._ready) return;
-    // 内置语言包是同步解析的，此时外壳可能还没建好（HA 里的加载是异步的）。
-    if (!this._shellReady) {
-      this._pendingI18n = true;
-      return;
-    }
-    this._renderTopbar();
-    if (this._view !== "editor") {
-      this._renderCrumbs();
-      this._renderList();
-    }
-    this._renderDialog();
   }
 
   disconnectedCallback() {
@@ -527,7 +498,7 @@ class HaFileExplorerPanel extends HTMLElement {
     const topbar = this.shadowRoot.querySelector("#topbar");
     hint.style.top = `${((topbar && topbar.offsetHeight) || 0) + 8}px`;
     hint.className = "fe-drop";
-    hint.innerHTML = `<ha-icon class="fe-ico" icon="mdi:cloud-upload-outline"></ha-icon><div>${esc(
+    hint.innerHTML = `<xiaomi-nas-icon class="fe-ico" icon="mdi:cloud-upload-outline"></xiaomi-nas-icon><div>${esc(
       this._t("dropHint")
     )}</div>`;
     app.appendChild(hint);
@@ -678,11 +649,11 @@ class HaFileExplorerPanel extends HTMLElement {
   }
 
   _iconButton(action, icon, title, extra = "", danger = false) {
-    return `<button class="fe-icon-btn${danger ? " danger" : ""}" data-action="${esc(action)}" ${extra} title="${esc(title)}" aria-label="${esc(title)}"><ha-icon class="fe-ico fe-icon-btn-ico" icon="${esc(icon)}"></ha-icon></button>`;
+    return `<button class="fe-icon-btn${danger ? " danger" : ""}" data-action="${esc(action)}" ${extra} title="${esc(title)}" aria-label="${esc(title)}"><xiaomi-nas-icon class="fe-ico fe-icon-btn-ico" icon="${esc(icon)}"></xiaomi-nas-icon></button>`;
   }
 
   _topButton(action, icon, label, cls = "") {
-    return `<button class="fe-btn${cls ? ` ${cls}` : ""}" data-action="${esc(action)}" title="${esc(label)}"><ha-icon class="fe-ico" icon="${esc(icon)}"></ha-icon><span class="fe-btn-label">${esc(label)}</span></button>`;
+    return `<button class="fe-btn${cls ? ` ${cls}` : ""}" data-action="${esc(action)}" title="${esc(label)}"><xiaomi-nas-icon class="fe-ico" icon="${esc(icon)}"></xiaomi-nas-icon><span class="fe-btn-label">${esc(label)}</span></button>`;
   }
 
   /**
@@ -734,7 +705,7 @@ class HaFileExplorerPanel extends HTMLElement {
           <span class="fe-lint" id="lint" hidden></span>
           <span class="fe-spacer"></span>
           ${formattable ? this._topButton("format", "mdi:auto-fix", this._t("format")) : ""}
-          <button class="fe-btn primary" data-action="save" title="${esc(this._t("save"))}"><ha-icon class="fe-ico" icon="mdi:content-save"></ha-icon><span class="fe-btn-label">${esc(this._t("save"))}</span></button>
+          <button class="fe-btn primary" data-action="save" title="${esc(this._t("save"))}"><xiaomi-nas-icon class="fe-ico" icon="mdi:content-save"></xiaomi-nas-icon><span class="fe-btn-label">${esc(this._t("save"))}</span></button>
         </div>`;
       return;
     }
@@ -763,7 +734,7 @@ class HaFileExplorerPanel extends HTMLElement {
         ${this._iconButton("up", "mdi:arrow-up", this._t("up"), hasPath ? "" : " disabled")}
         <div class="fe-crumbs" id="crumbs"></div>
         <div class="fe-search">
-          <ha-icon class="fe-ico" icon="mdi:magnify"></ha-icon>
+          <xiaomi-nas-icon class="fe-ico" icon="mdi:magnify"></xiaomi-nas-icon>
           <input class="fe-search-input" type="search" data-role="search" placeholder="${esc(this._t("searchPlaceholder"))}" value="${esc(this._filter)}" spellcheck="false">
           <button class="fe-search-clear" data-action="clear-search" title="${esc(this._t("clearSearch"))}"${this._filter ? "" : " hidden"}>&times;</button>
         </div>
@@ -830,7 +801,7 @@ class HaFileExplorerPanel extends HTMLElement {
   _viewSwitch() {
     const current = this._currentView();
     const option = (mode, icon, label) =>
-      `<button class="fe-view-btn${current === mode ? " active" : ""}" data-action="set-view" data-mode="${mode}" title="${esc(label)}" aria-label="${esc(label)}" aria-pressed="${current === mode}"><ha-icon class="fe-ico" icon="${esc(icon)}"></ha-icon></button>`;
+      `<button class="fe-view-btn${current === mode ? " active" : ""}" data-action="set-view" data-mode="${mode}" title="${esc(label)}" aria-label="${esc(label)}" aria-pressed="${current === mode}"><xiaomi-nas-icon class="fe-ico" icon="${esc(icon)}"></xiaomi-nas-icon></button>`;
     return `<div class="fe-view-switch">${option("grid", "mdi:view-grid-outline", this._t("gridView"))}${option("list", "mdi:view-list", this._t("listView"))}</div>`;
   }
 
@@ -867,18 +838,18 @@ class HaFileExplorerPanel extends HTMLElement {
       ? items.map((item) => (mode === "grid" ? this._fileTile(item) : this._fileRow(item))).join("")
       : this._loadError && !this._filter.trim()
         ? `<div class="fe-empty">
-            <ha-icon class="fe-ico" icon="mdi:cloud-off-outline"></ha-icon>
+            <xiaomi-nas-icon class="fe-ico" icon="mdi:cloud-off-outline"></xiaomi-nas-icon>
             <div>${esc(this._t("loadFailed"))}</div>
             <div class="fe-empty-actions">${this._topButton("retry-load", "mdi:refresh", this._t("retry"))}</div>
           </div>`
       : this._filter.trim()
         ? `<div class="fe-empty">
-            <ha-icon class="fe-ico" icon="mdi:file-search-outline"></ha-icon>
+            <xiaomi-nas-icon class="fe-ico" icon="mdi:file-search-outline"></xiaomi-nas-icon>
             <div>${esc(this._t("noResults"))}</div>
             <div class="fe-empty-actions">${this._topButton("clear-search", "mdi:close", this._t("clearSearch"))}</div>
           </div>`
         : `<div class="fe-empty">
-            <ha-icon class="fe-ico" icon="mdi:folder-open-outline"></ha-icon>
+            <xiaomi-nas-icon class="fe-ico" icon="mdi:folder-open-outline"></xiaomi-nas-icon>
             <div>${esc(this._t("emptyHint"))}</div>
             <div class="fe-empty-actions">
               ${this._topButton("new-file", "mdi:file-plus-outline", this._t("newFile"))}
@@ -926,9 +897,9 @@ class HaFileExplorerPanel extends HTMLElement {
     const isDir = item.type === "dir";
     const domain = isDir ? this._brandDomain(item.name) : "";
     if (!domain) {
-      return `<ha-icon class="${cls}" icon="${esc(
+      return `<xiaomi-nas-icon class="${cls}" icon="${esc(
         isDir ? "mdi:folder" : fileIcon(this._path, item.name)
-      )}"></ha-icon>`;
+      )}"></xiaomi-nas-icon>`;
     }
     const dark = Boolean(this._hass && this._hass.themes && this._hass.themes.darkMode);
     // The folder glyph is drawn underneath at full size and the brand picture
@@ -936,7 +907,7 @@ class HaFileExplorerPanel extends HTMLElement {
     // "refining", never like an empty slot waiting for bytes. `decoding=async`
     // keeps the PNG decode off the main thread.
     return `<span class="${cls} fe-brand-slot">
-        <ha-icon class="fe-brand-ghost" icon="mdi:folder"></ha-icon>
+        <xiaomi-nas-icon class="fe-brand-ghost" icon="mdi:folder"></xiaomi-nas-icon>
         <img class="fe-brand-ico" data-brand="${esc(domain)}" data-dark="${
           dark ? "1" : "0"
         }" src="${esc(
@@ -1035,7 +1006,7 @@ class HaFileExplorerPanel extends HTMLElement {
         <div class="fe-row-time">${esc(item.time)}</div>
         <div class="fe-row-size"${this._sizeSlot(item)}>${esc(this._sizeText(item))}</div>
         <div class="fe-row-menu">
-          <button class="fe-icon-btn fe-row-menu-btn" data-action="row-menu" ${attr} title="${esc(this._t("moreOptions"))}" aria-label="${esc(this._t("moreOptions"))}"><ha-icon class="fe-ico" icon="mdi:dots-vertical"></ha-icon></button>
+          <button class="fe-icon-btn fe-row-menu-btn" data-action="row-menu" ${attr} title="${esc(this._t("moreOptions"))}" aria-label="${esc(this._t("moreOptions"))}"><xiaomi-nas-icon class="fe-ico" icon="mdi:dots-vertical"></xiaomi-nas-icon></button>
         </div>
       </div>`;
   }
@@ -1054,7 +1025,7 @@ class HaFileExplorerPanel extends HTMLElement {
         <div class="fe-tile-name${ha}" data-action="${openAction}" ${attr} title="${name}">${name}</div>
         <div class="fe-tile-meta"><span class="fe-tile-size"${this._sizeSlot(item)}>${esc(this._sizeText(item))}</span><span class="fe-tile-time">${esc(item.time)}</span></div>
         <div class="fe-tile-menu">
-          <button class="fe-icon-btn fe-row-menu-btn" data-action="row-menu" ${attr} title="${esc(this._t("moreOptions"))}" aria-label="${esc(this._t("moreOptions"))}"><ha-icon class="fe-ico" icon="mdi:dots-vertical"></ha-icon></button>
+          <button class="fe-icon-btn fe-row-menu-btn" data-action="row-menu" ${attr} title="${esc(this._t("moreOptions"))}" aria-label="${esc(this._t("moreOptions"))}"><xiaomi-nas-icon class="fe-ico" icon="mdi:dots-vertical"></xiaomi-nas-icon></button>
         </div>
       </div>`;
   }
@@ -1316,7 +1287,7 @@ class HaFileExplorerPanel extends HTMLElement {
             ([act, icon, label]) =>
               `<button class="fe-menu-item${
                 act === "delete-item" || act === "delete-folder" ? " danger" : ""
-              }" data-action="${esc(act)}" ${itemAttrs}><ha-icon class="fe-ico" icon="${esc(icon)}"></ha-icon><span>${esc(label)}</span></button>`
+              }" data-action="${esc(act)}" ${itemAttrs}><xiaomi-nas-icon class="fe-ico" icon="${esc(icon)}"></xiaomi-nas-icon><span>${esc(label)}</span></button>`
           )
           .join("")}
       </div>`;
@@ -1425,8 +1396,8 @@ class HaFileExplorerPanel extends HTMLElement {
       return;
     }
     const item = (action, icon, label, on) =>
-      `<button class="fe-menu-item" data-action="${action}"><ha-icon class="fe-ico" icon="${icon}"></ha-icon><span>${esc(label)}</span>${
-        on ? `<ha-icon class="fe-ico fe-menu-check" icon="mdi:check"></ha-icon>` : ""
+      `<button class="fe-menu-item" data-action="${action}"><xiaomi-nas-icon class="fe-ico" icon="${icon}"></xiaomi-nas-icon><span>${esc(label)}</span>${
+        on ? `<xiaomi-nas-icon class="fe-ico fe-menu-check" icon="mdi:check"></xiaomi-nas-icon>` : ""
       }</button>`;
     layer.classList.add("show");
     layer.innerHTML = `
@@ -1497,7 +1468,7 @@ class HaFileExplorerPanel extends HTMLElement {
 
   _menuItem(action, icon, label, danger = false, disabled = false, path = null) {
     const pathAttr = path === null ? "" : ` data-path="${esc(path)}"`;
-    return `<button class="fe-menu-item${danger ? " danger" : ""}" data-action="${esc(action)}"${pathAttr}${disabled ? " disabled" : ""}><ha-icon class="fe-ico" icon="${esc(icon)}"></ha-icon><span>${esc(label)}</span></button>`;
+    return `<button class="fe-menu-item${danger ? " danger" : ""}" data-action="${esc(action)}"${pathAttr}${disabled ? " disabled" : ""}><xiaomi-nas-icon class="fe-ico" icon="${esc(icon)}"></xiaomi-nas-icon><span>${esc(label)}</span></button>`;
   }
 
   _openMenu() {
@@ -1887,6 +1858,7 @@ class HaFileExplorerPanel extends HTMLElement {
   _closePreview() {
     if (!this._preview) return;
     if (this._preview.revoke) this._preview.revoke();
+    this._renderedPreview = null;
     // Invalidate any fetch still in flight so its late result cannot re-open
     // the dialog the user just closed.
     this._previewToken = null;
@@ -1898,16 +1870,21 @@ class HaFileExplorerPanel extends HTMLElement {
     const root = this.shadowRoot.querySelector("#dialog-layer");
     const preview = this._preview;
     if (!preview) {
+      this._renderedPreview = null;
       if (!this._dialog) {
         root.classList.remove("show");
         root.innerHTML = "";
       }
       return;
     }
+    // 同一个预览不要因为列表刷新重建：重建等于把 Word 重新渲染一遍。只有 DOM
+    // 真的被别的层挤掉了才重新画。
+    if (this._renderedPreview === preview && root.querySelector(".fe-preview")) return;
+    this._renderedPreview = preview;
     const hasNav = preview.total > 1;
     const nav = hasNav
-      ? `<button class="fe-preview-nav prev" data-action="preview-prev" title="${esc(this._t("previewPrev"))}" aria-label="${esc(this._t("previewPrev"))}"${preview.index === 0 ? " disabled" : ""}><ha-icon class="fe-ico" icon="mdi:chevron-left"></ha-icon></button>
-         <button class="fe-preview-nav next" data-action="preview-next" title="${esc(this._t("previewNext"))}" aria-label="${esc(this._t("previewNext"))}"${preview.index === preview.total - 1 ? " disabled" : ""}><ha-icon class="fe-ico" icon="mdi:chevron-right"></ha-icon></button>`
+      ? `<button class="fe-preview-nav prev" data-action="preview-prev" title="${esc(this._t("previewPrev"))}" aria-label="${esc(this._t("previewPrev"))}"${preview.index === 0 ? " disabled" : ""}><xiaomi-nas-icon class="fe-ico" icon="mdi:chevron-left"></xiaomi-nas-icon></button>
+         <button class="fe-preview-nav next" data-action="preview-next" title="${esc(this._t("previewNext"))}" aria-label="${esc(this._t("previewNext"))}"${preview.index === preview.total - 1 ? " disabled" : ""}><xiaomi-nas-icon class="fe-ico" icon="mdi:chevron-right"></xiaomi-nas-icon></button>`
       : "";
     // Zoom is image-only; "open in a new tab" makes sense for images and PDFs,
     // but a docx/xlsx has nothing to open, so its button stays hidden.
@@ -1919,7 +1896,7 @@ class HaFileExplorerPanel extends HTMLElement {
     root.innerHTML = `
       <div class="fe-preview" data-action="close-preview" role="dialog" aria-modal="true" aria-label="${esc(preview.name)}">
         <div class="fe-preview-bar">
-          <ha-icon class="fe-ico fe-preview-ico" icon="${esc(fileIcon(this._path, preview.name))}"></ha-icon>
+          <xiaomi-nas-icon class="fe-ico fe-preview-ico" icon="${esc(fileIcon(this._path, preview.name))}"></xiaomi-nas-icon>
           <strong class="fe-preview-name">${esc(preview.name)}</strong>
           <span class="fe-preview-meta">${esc(formatSize(preview.size))}${
             hasNav ? ` · ${preview.index + 1}/${preview.total}` : ""
@@ -1988,7 +1965,7 @@ class HaFileExplorerPanel extends HTMLElement {
   _previewStage(preview) {
     if (preview.tooLarge) {
       return `<div class="fe-preview-note">
-        <ha-icon class="fe-ico" icon="mdi:file-alert-outline"></ha-icon>
+        <xiaomi-nas-icon class="fe-ico" icon="mdi:file-alert-outline"></xiaomi-nas-icon>
         <p>${esc(this._t("previewTooLarge"))}</p>
         <button class="fe-preview-note-btn" data-action="preview-download">${esc(
           this._t("download")
@@ -2006,7 +1983,7 @@ class HaFileExplorerPanel extends HTMLElement {
       )}" controls playsinline preload="auto"></video>
         <button class="fe-preview-play" data-action="preview-play" title="${esc(
           this._t("previewPlay")
-        )}" aria-label="${esc(this._t("previewPlay"))}"><ha-icon class="fe-ico" icon="mdi:play"></ha-icon></button>`;
+        )}" aria-label="${esc(this._t("previewPlay"))}"><xiaomi-nas-icon class="fe-ico" icon="mdi:play"></xiaomi-nas-icon></button>`;
     }
     if (preview.kind === "pdf") {
       // The browser's bundled viewer: no library, full fidelity, Range-backed.
@@ -2132,7 +2109,7 @@ class HaFileExplorerPanel extends HTMLElement {
     const head = [`<tr><th class="fe-sheet-corner"></th>`];
     for (let c = 0; c < cols; c += 1) head.push(`<th>${XLSX.utils.encode_col(range.s.c + c)}</th>`);
     head.push("</tr>");
-    const body = [];
+    const lines = [];
     for (let r = range.s.r; r <= range.s.r + rows - 1; r += 1) {
       const cells = [`<tr><th class="fe-sheet-rownum">${r + 1}</th>`];
       for (let c = range.s.c; c <= range.s.c + cols - 1; c += 1) {
@@ -2140,10 +2117,10 @@ class HaFileExplorerPanel extends HTMLElement {
         cells.push(`<td${numeric ? ' class="is-num"' : ""}>${esc(text)}</td>`);
       }
       cells.push("</tr>");
-      body.push(cells.join(""));
+      lines.push(cells.join(""));
     }
     return `${truncated ? `<p class="fe-sheet-note">${esc(this._t("previewSheetTruncated"))}</p>` : ""}
-      <table class="fe-sheet-table"><thead>${head.join("")}</thead><tbody>${body.join(
+      <table class="fe-sheet-table"><thead>${head.join("")}</thead><tbody>${lines.join(
       ""
     )}</tbody></table>`;
   }
@@ -2157,7 +2134,6 @@ class HaFileExplorerPanel extends HTMLElement {
       return new TextDecoder("gb18030").decode(bytes);
     }
   }
-
 
   /**
    * Scale the preview image. `scale` is relative to the fitted size (1 = fit),
@@ -2196,7 +2172,7 @@ class HaFileExplorerPanel extends HTMLElement {
     const button = root.querySelector('[data-action="preview-zoom"]');
     if (button) {
       const zoomed = next !== 1;
-      const icon = button.querySelector("ha-icon");
+      const icon = button.querySelector("xiaomi-nas-icon");
       if (icon) icon.setAttribute("icon", zoomed ? "mdi:fit-to-screen" : "mdi:magnify-plus-outline");
       const label = zoomed ? this._t("previewFit") : this._t("previewActual");
       button.title = label;
@@ -3013,5 +2989,5 @@ class HaFileExplorerPanel extends HTMLElement {
 }
 
 if (!customElements.get(TAG)) {
-  customElements.define(TAG, HaFileExplorerPanel);
+  customElements.define(TAG, XiaomiNasFilePanel);
 }

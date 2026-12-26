@@ -50,6 +50,34 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         LOGGER.debug("%s - %s", self.address_string(), fmt % args)
 
+    # ---------- 跨源（panel_custom 用） ----------
+    def end_headers(self):
+        """给每个应答补 CORS 头。
+
+        面板既能以 Ingress（同源 iframe）方式打开，也能以 HA 自定义面板
+        （panel_custom，embed_iframe: false）直接从 8109 取数据；后者是同主机
+        不同端口，浏览器按跨源处理，所以这里回显 Origin。认证仍走 Basic 头，
+        不依赖 Cookie，因此不需要 Allow-Credentials。
+        """
+        origin = self.headers.get("Origin")
+        if origin:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header(
+                "Access-Control-Expose-Headers",
+                "Content-Length, Content-Range, Accept-Ranges, Content-Disposition",
+            )
+        super().end_headers()
+
+    def do_OPTIONS(self):
+        """预检：带 Authorization 的跨源请求会先来这一发。"""
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, Range")
+        self.send_header("Access-Control-Max-Age", "86400")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     # ---------- 认证 ----------
     def _authed(self) -> bool:
         if not self.auth_user or not self.auth_password:

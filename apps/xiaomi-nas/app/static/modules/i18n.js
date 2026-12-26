@@ -1,23 +1,10 @@
 /**
- * UI strings come from the integration's own translations/<lang>.json files.
+ * 界面文案只有一份简体中文包，不做语言协商。
  *
- * The panel used to carry a second, inline copy of every string. Now the JSON
- * files under `translations/` are the single source for both the backend
- * (config flow, exceptions) and this panel (the `common` section). HA resolves
- * the active language and falls back to English for missing keys/translations.
- *
- * `loadBackendTranslation` is the official frontend API for reading an
- * integration's translation section. The generated `strings.en.js` is only an
- * offline fallback for the static preview and for HA builds without that API.
+ * 之前这里会向 HA 要 integration 翻译、按 hass.language 选包、异步就绪后再重绘一次。
+ * 加载项只面向中文用户，那些分支都是多余开销，已删掉：t() 同步返回中文。
  */
-import { EN } from "./strings.en.js";
 import { ZH } from "./strings.zh.js";
-
-/** 内置离线语言包：加载项不依赖 HA 的 integration 翻译接口。 */
-const PACKS = { zh: ZH, "zh-hans": ZH, "zh-cn": ZH, "zh-sg": ZH };
-
-const DOMAIN = "ha_file_explorer";
-const CATEGORY = "common";
 
 /** Positional arguments -> named placeholders, so call sites stay unchanged. */
 const ARGS = {
@@ -59,72 +46,11 @@ function format(template, values) {
   );
 }
 
-function languageOf(hass) {
-  const raw = (hass && hass.language) || navigator.language || "en";
-  return raw.toLowerCase().replace(/_/g, "-");
-}
-
-/** 内置语言包里查一条，缺失返回 undefined。 */
-function pick(key, language) {
-  const pack =
-    PACKS[language] || PACKS[String(language || "").split("-")[0]];
-  return pack ? pack[key] : undefined;
-}
-
-/**
- * Build a translator. Loading is asynchronous; `onReady` fires once the HA
- * translations are available (or have failed), so the panel can repaint.
- */
-export function createI18n(hass, onReady) {
-  const language = languageOf(hass);
-  let localize = null;
-  let disposed = false;
-
-  const load = async () => {
-    if (!hass) return;
-    let fn = null;
-    if (typeof hass.loadBackendTranslation === "function") {
-      try {
-        fn = await hass.loadBackendTranslation(CATEGORY, DOMAIN);
-      } catch (err) {
-        // eslint-disable-next-line no-console
-        console.warn("[file-explorer] loadBackendTranslation failed", err);
-      }
-    }
-    // Older HA builds: use the websocket command behind that helper directly.
-    if (typeof fn !== "function" && typeof hass.callWS === "function") {
-      try {
-        const result = await hass.callWS({
-          type: "frontend/get_translations",
-          language,
-          category: CATEGORY,
-          integration: DOMAIN,
-        });
-        const resources = result && result.resources;
-        if (resources) {
-          fn = (key, values) => format(resources[key] || "", values || {});
-        }
-      } catch (err) {
-        // eslint-disable-next-line no-console
-        console.warn("[file-explorer] frontend/get_translations failed", err);
-      }
-    }
-    if (disposed) return;
-    localize = typeof fn === "function" ? fn : null;
-    if (typeof onReady === "function") onReady();
-  };
-
-  const ready = load();
-
+export function createI18n() {
   return {
-    language,
-    ready,
-    dispose() {
-      disposed = true;
-    },
     t(key, ...args) {
       let id = snake(key);
-      // HA backend strings are plain {placeholders}, not ICU plurals.
+      // 中文没有单复数，两个键共用一条模板，取值靠 ARGS。
       if (id === "lint_issues") {
         id = args[0] === 1 ? "lint_issues_one" : "lint_issues_other";
       }
@@ -133,14 +59,7 @@ export function createI18n(hass, onReady) {
       names.forEach((name, index) => {
         values[name] = args[index];
       });
-      if (localize) {
-        const full = `component.${DOMAIN}.${CATEGORY}.${id}`;
-        const text = localize(full, values);
-        // HA returns the key itself when nothing is found.
-        if (text && text !== full && !text.startsWith("component.")) return text;
-      }
-      const template = pick(id, language) ?? EN[id] ?? key;
-      return format(template, values);
+      return format(ZH[id] ?? key, values);
     },
   };
 }
