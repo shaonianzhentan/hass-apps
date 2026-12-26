@@ -29,6 +29,17 @@ export function createApi(hass) {
     return qs ? `${full}?${qs}` : full;
   };
 
+  // 换一个短时只读签名，拼成 /api/file 的地址。
+  // <video src>/<img src> 是浏览器自己发请求，挂不上 Authorization 头，
+  // 有了这个地址就能让它直接发 Range 请求：边下边播、能拖进度、不占整份内存。
+  const signFile = async (real) => {
+    const res = await fetchWithAuth(url("sign", { path: real, t: Date.now() }));
+    if (!res.ok) return "";
+    const body = await res.json().catch(() => ({}));
+    if (!body || body.ok === false || !body.sig) return "";
+    return url("file", { path: real, exp: body.exp, sig: body.sig });
+  };
+
   const readJson = async (res) => {
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error((body && body.error) || `HTTP ${res.status}`);
@@ -153,7 +164,24 @@ export function createApi(hass) {
 
     /** 图片 / 视频预览：取整个文件的 blob URL */
     async media(path) {
-      const res = await fetchWithAuth(url("file", { path: toReal(path), t: Date.now() }));
+      const real = toReal(path);
+      // 优先走签名地址：浏览器自己发 Range，视频边下边播、可拖进度条。
+      let signed = "";
+      try {
+        signed = await signFile(real);
+      } catch (e) {
+        signed = "";
+      }
+      if (signed) {
+        return {
+          url: signed,
+          revoke() {
+            /* 签名地址不是 object URL，没有要回收的东西 */
+          },
+        };
+      }
+      // 兜底：后端没有 /api/sign（老版本）就退回整份读成 blob
+      const res = await fetchWithAuth(url("file", { path: real, t: Date.now() }));
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const objectUrl = URL.createObjectURL(await res.blob());
       return {

@@ -129,4 +129,12 @@ export const ZH = {
   download_confirm_folder: "下载“{name}”？会先打包成 zip。",
   delete_confirm: "删除“{name}”？此操作不可撤销。",
   items: "{count} 个文件",
+  explorer: "资源管理器",
+  empty_dir: "这里是空的",
+  line_one: "行 1，列 1",
+  line_col: "行 {line}，列 {column}",
+  unsaved_title: "有未保存的修改",
+  unsaved_body: "当前文件改过但还没保存，要保存吗？",
+  save_and_go: "保存并继续",
+  discard_changes: "放弃改动",
 };

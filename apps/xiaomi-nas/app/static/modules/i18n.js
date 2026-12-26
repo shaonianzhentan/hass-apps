@@ -19,6 +19,7 @@ const ARGS = {
   lint_issues_one: ["count"],
   lint_issues_other: ["count"],
   lint_line: ["line", "message"],
+  line_col: ["line", "column"],
   lint_syntax: ["message"],
   lint_odd_indent: ["indent"],
   lint_no_colon_space: ["key"],

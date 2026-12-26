@@ -8,12 +8,7 @@
  */
 import { createApi } from "./modules/api.js";
 import { createI18n } from "./modules/i18n.js";
-import {
-  MAX_HIGHLIGHT_CHARS,
-  highlightToHTML,
-  languageFor,
-  loadPrism,
-} from "./modules/highlight.js";
+import { createEditor, languageFor } from "./modules/monaco.js";
 import { formatText, lintKind, lintText } from "./modules/lint.js";
 import { styles } from "./modules/styles.js";
 import {
@@ -260,6 +255,13 @@ class XiaomiNasFilePanel extends HTMLElement {
     this._lastMode = null;
     this._filter = "";
     this._editor = { path: "", name: "", value: "", dirty: false };
+    // 工作区状态：标签页 + 目录树缓存（树按需展开，不预先递归整盘）
+    this._tabs = [];
+    this._tabIndex = -1;
+    this._treeCache = new Map();
+    this._treeOpen = null;
+    this._sideOpen = false;
+    this._mon = null;
     this._dialog = null;
     this._preview = null;
     // Drop targets collect here; nothing is written until the queue is confirmed.
@@ -700,6 +702,7 @@ class XiaomiNasFilePanel extends HTMLElement {
         <div class="fe-commandbar fe-commandbar-editor">
           ${this._sidebarHidden() ? this._iconButton("ha-menu", "mdi:menu", this._t("showHideSidebar")) : ""}
           ${this._iconButton("back", "mdi:arrow-left", this._t("cancel"))}
+          ${this._isCompact() ? this._iconButton("ws-side", "mdi:file-tree", this._t("explorer")) : ""}
           <div class="fe-brand"><strong id="editor-title">${esc(this._editor.name)}${this._editor.dirty ? " •" : ""}</strong></div>
           <span class="fe-badge">${esc(mode)}</span>
           <span class="fe-lint" id="lint" hidden></span>
@@ -1499,52 +1502,288 @@ class XiaomiNasFilePanel extends HTMLElement {
   /* ---------- editor ---------- */
 
   _renderEditor() {
+    // 重绘会丢掉旧的 DOM，Monaco 实例必须先回收，否则每渲染一次泄漏一个
+    this._disposeMonaco();
     const view = this.shadowRoot.querySelector("#editor-pane");
+    const tab = this._editor || { name: "", dirty: false };
     view.innerHTML = `
-      <div class="fe-editor-surface">
-        <pre class="fe-gutter" id="gutter" aria-hidden="true"></pre>
-        <div class="fe-code-wrap">
-          <pre class="fe-hl" id="hl" aria-hidden="true"><code id="hl-code"></code></pre>
-          <textarea class="fe-code" data-role="code" id="code" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off">${esc(this._editor.value)}</textarea>
+      <div class="fe-ws${this._sideOpen ? " side-open" : ""}">
+        <aside class="fe-ws-side">
+          <div class="fe-ws-side-head">${esc(this._t("explorer"))}</div>
+          <div class="fe-ws-tree" id="ws-tree"></div>
+        </aside>
+        <div class="fe-ws-scrim" data-action="ws-side"></div>
+        <div class="fe-ws-main">
+          <div class="fe-ws-tabs" id="ws-tabs"></div>
+          <div class="fe-ws-editor" id="ws-editor"></div>
+          <div class="fe-ws-status">
+            <span id="ws-pos">${esc(this._t("lineOne"))}</span>
+            <span><b id="ws-lang">${esc(editorMode(tab.name) || this._t("readOnly"))}</b> · UTF-8</span>
+          </div>
         </div>
       </div>`;
-    this._updateGutter();
-    const code = view.querySelector("#code");
-    code.addEventListener("scroll", () => {
-      const gutter = view.querySelector("#gutter");
-      if (gutter) gutter.scrollTop = code.scrollTop;
-      this._syncHighlightScroll();
-    });
-    this._paintHighlight();
-    this._lintNow();
-    loadPrism()
-      .then(() => this._paintHighlight())
-      .catch(() => {
-        /* No highlight is fine: the plain textarea keeps working. */
+    this._renderTabs();
+    this._renderTree();
+    this._mountMonaco();
+  }
+
+  /* ---------- editor: 工作区（目录树 + 标签 + Monaco） ---------- */
+
+  _renderTabs() {
+    const bar = this.shadowRoot.querySelector("#ws-tabs");
+    if (!bar) return;
+    bar.innerHTML = this._tabs
+      .map(
+        (tab, index) => `
+        <div class="fe-ws-tab${index === this._tabIndex ? " act" : ""}" data-action="ws-tab" data-index="${index}" title="${esc(tab.path)}">
+          <span class="fe-ws-tab-name">${esc(tab.name)}</span>
+          <button class="fe-ws-tab-x" data-action="ws-tab-close" data-index="${index}" title="${esc(this._t("close"))}">${tab.dirty ? '<span class="fe-ws-dot"></span>' : "×"}</button>
+        </div>`
+      )
+      .join("");
+  }
+
+  async _renderTree() {
+    const box = this.shadowRoot.querySelector("#ws-tree");
+    if (!box) return;
+    const root = "";
+    let items = this._treeCache.get(root);
+    if (!items) {
+      try {
+        items = await this._api.list(root);
+        this._treeCache.set(root, items);
+      } catch (error) {
+        box.innerHTML = `<div class="fe-ws-tree-err">${esc(this._t("requestFailed"))}</div>`;
+        return;
+      }
+    }
+    if (!this._treeOpen) this._treeOpen = new Set([root]);
+    const rows = [];
+    const walk = (path, depth) => {
+      const list = this._treeCache.get(path);
+      if (!list) return;
+      const dirs = list.filter((it) => it.type === "folder");
+      dirs.forEach((dir) => {
+        const full = joinPath(path, dir.name);
+        const open = this._treeOpen.has(full);
+        rows.push(
+          `<div class="fe-ws-row${this._editor && this._editor.path === full ? " on" : ""}" data-action="ws-dir" data-path="${esc(full)}" style="padding-left:${8 + depth * 16}px"><span class="fe-ws-caret">${open ? "▾" : "▸"}</span><span class="fe-ws-ico dir">▣</span>${esc(dir.name)}</div>`
+        );
+        if (!open) return;
+        const kids = this._treeCache.get(full);
+        if (kids) {
+          kids
+            .filter((it) => it.type !== "folder")
+            .forEach((file) => {
+              const fp = joinPath(full, file.name);
+              const active = this._editor && this._editor.path === fp;
+              rows.push(
+                `<div class="fe-ws-row${active ? " on" : ""}${isEditable(file.name) ? "" : " ro"}" data-action="ws-file" data-path="${esc(fp)}" style="padding-left:${8 + (depth + 1) * 16}px"><span class="fe-ws-caret"></span><span class="fe-ws-ico">◻</span>${esc(file.name)}</div>`
+              );
+            });
+          walk(full, depth + 1);
+        }
       });
-    code.focus();
-    code.setSelectionRange(0, 0);
+    };
+    // 根目录本身不显示，直接从它的子目录开始
+    this._treeCache.get(root).forEach((dir) => {
+      if (dir.type !== "folder") return;
+      const full = joinPath(root, dir.name);
+      const open = this._treeOpen.has(full);
+      rows.push(
+        `<div class="fe-ws-row${this._editor && this._editor.path === full ? " on" : ""}" data-action="ws-dir" data-path="${esc(full)}" style="padding-left:8px"><span class="fe-ws-caret">${open ? "▾" : "▸"}</span><span class="fe-ws-ico dir">▣</span>${esc(dir.name)}</div>`
+      );
+      if (open) {
+        const kids = this._treeCache.get(full);
+        if (kids) {
+          kids
+            .filter((it) => it.type !== "folder")
+            .forEach((file) => {
+              const fp = joinPath(full, file.name);
+              const active = this._editor && this._editor.path === fp;
+              rows.push(
+                `<div class="fe-ws-row${active ? " on" : ""}${isEditable(file.name) ? "" : " ro"}" data-action="ws-file" data-path="${esc(fp)}" style="padding-left:24px"><span class="fe-ws-caret"></span><span class="fe-ws-ico">◻</span>${esc(file.name)}</div>`
+              );
+            });
+          walk(full, 1);
+        }
+      }
+    });
+    box.innerHTML = rows.join("") || `<div class="fe-ws-tree-err">${esc(this._t("emptyDir"))}</div>`;
   }
 
-  /**
-   * Prism tokens go into a <pre> that sits underneath a transparent textarea,
-   * so native input, undo and IME stay untouched while text looks highlighted.
-   */
-  _paintHighlight() {
-    const target = this.shadowRoot.querySelector("#hl-code");
-    if (!target) return;
-    const text = this._editor.value || "";
-    const language = text.length > MAX_HIGHLIGHT_CHARS ? "" : languageFor(this._editor.name);
-    target.innerHTML = highlightToHTML(text, language);
-    this._syncHighlightScroll();
+  async _mountMonaco() {
+    const host = this.shadowRoot.querySelector("#ws-editor");
+    if (!host || !this._editor) return;
+    try {
+      this._mon = await createEditor(this.shadowRoot, host, {
+        value: this._editor.value || "",
+        language: languageFor(this._editor.name),
+        readOnly: !isEditable(this._editor.name),
+        onChange: (text) => {
+          if (!this._editor || this._editor.value === text) return;
+          this._editor.value = text;
+          if (!this._editor.dirty) {
+            this._editor.dirty = true;
+            this._renderTabs();
+          }
+          this._syncStatus();
+        },
+      });
+      this._mon.editor.onDidChangeCursorPosition(() => this._syncStatus());
+      this._mon.focus();
+      this._syncStatus();
+    } catch (error) {
+      host.innerHTML = `<div class="fe-ws-tree-err">${esc(error.message || this._t("previewLibMissing"))}</div>`;
+    }
   }
 
-  _syncHighlightScroll() {
-    const code = this.shadowRoot.querySelector("#code");
-    const highlight = this.shadowRoot.querySelector("#hl");
-    if (!code || !highlight) return;
-    highlight.scrollTop = code.scrollTop;
-    highlight.scrollLeft = code.scrollLeft;
+
+  /** 打开文件后把它的祖先目录逐层展开，树里能直接看到当前文件 */
+  async _primeTree(full) {
+    if (!this._treeOpen) this._treeOpen = new Set();
+    const segs = splitPath(full).slice(0, -1);
+    let path = "";
+    this._treeOpen.add(path);
+    for (const seg of segs) {
+      path = joinPath(splitPath(path), seg);
+      if (!this._treeCache.has(path)) {
+        try {
+          this._treeCache.set(path, await this._api.list(path));
+        } catch (error) {
+          return;
+        }
+      }
+      this._treeOpen.add(path);
+    }
+    if (this.shadowRoot.querySelector("#ws-tree")) this._renderTree();
+  }
+
+  _syncStatus() {
+    const pos = this.shadowRoot.querySelector("#ws-pos");
+    const lang = this.shadowRoot.querySelector("#ws-lang");
+    if (pos && this._mon) {
+      const p = this._mon.position();
+      if (p) pos.textContent = this._t("lineCol", Math.max(1, p.lineNumber || 1), Math.max(1, p.column || 1));
+    }
+    if (lang && this._editor) {
+      lang.textContent = editorMode(this._editor.name) || this._t("readOnly");
+    }
+  }
+
+  _disposeMonaco() {
+    try {
+      if (this._mon) this._mon.dispose();
+    } catch (error) {
+      /* 实例可能已被移除 */
+    }
+    this._mon = null;
+  }
+
+  /** 换到第 index 个标签；当前有改动就先问一句 */
+  _activateTab(index) {
+    if (index === this._tabIndex || !this._tabs[index]) return;
+    if (this._editor && this._editor.dirty) {
+      this._askUnsaved(() => {
+        this._editor.dirty = false;
+        this._applyTab(index);
+      }, () => this._save().then((ok) => ok && this._applyTab(index)));
+      return;
+    }
+    this._applyTab(index);
+  }
+
+  _applyTab(index) {
+    this._disposeMonaco();
+    this._tabIndex = index;
+    this._editor = this._tabs[index];
+    this._renderEditor();
+  }
+
+  async _closeTab(index) {
+    const tab = this._tabs[index];
+    if (!tab) return;
+    const drop = () => {
+      this._tabs.splice(index, 1);
+      if (!this._tabs.length) {
+        this._disposeMonaco();
+        this._view = "list";
+        this._render();
+        return;
+      }
+      const next = Math.min(index, this._tabs.length - 1);
+      this._tabIndex = next;
+      this._editor = this._tabs[next];
+      this._renderEditor();
+    };
+    if (tab.dirty) {
+      this._askUnsaved(drop, () => this._save().then((ok) => ok && drop()));
+      return;
+    }
+    drop();
+  }
+
+  /** 未保存提示：保存并继续 / 放弃改动 / 点外面取消 */
+  _askUnsaved(proceed, saveFirst) {
+    this._showDialog({
+      title: this._t("unsavedTitle"),
+      content: `<p>${esc(this._t("unsavedBody"))}</p>`,
+      confirmText: this._t("saveAndGo"),
+      cancelText: this._t("discardChanges"),
+      danger: true,
+      onConfirm: async () => {
+        if (saveFirst && !(await saveFirst())) return false;
+        proceed();
+        return true;
+      },
+      onCancel: () => proceed(),
+    });
+  }
+
+  async _toggleTreeDir(path) {
+    if (!this._treeOpen) this._treeOpen = new Set(["/"]);
+    if (this._treeOpen.has(path)) {
+      this._treeOpen.delete(path);
+    } else {
+      this._treeOpen.add(path);
+      if (!this._treeCache.has(path)) {
+        try {
+          this._treeCache.set(path, await this._api.list(path));
+        } catch (error) {
+          this._toast(error.message || this._t("requestFailed"), "error");
+          return;
+        }
+      }
+    }
+    this._renderTree();
+  }
+
+  async _openFromTree(path) {
+    const name = path.split("/").pop();
+    const dir = parentPath(path);
+    if (!isEditable(name)) {
+      this._toast(this._t("unsupportedEdit"), "error");
+      return;
+    }
+    const index = this._tabs.findIndex((tab) => tab.path === path);
+    if (index >= 0) {
+      this._sideOpen = false;
+      this._activateTab(index);
+      return;
+    }
+    try {
+      const result = await this._api.content(path);
+      if (result.code !== 0) {
+        this._toast(result.msg || this._t("requestFailed"), "error");
+        return;
+      }
+      this._tabs.push({ path, name, value: result.data || "", dirty: false });
+      this._sideOpen = false;
+      this._applyTab(this._tabs.length - 1);
+      this._treeCache.delete(dir);
+    } catch (error) {
+      this._toast(error.message || this._t("requestFailed"), "error");
+    }
   }
 
   /* ---------- editor: format & lint ---------- */
@@ -1619,29 +1858,10 @@ class XiaomiNasFilePanel extends HTMLElement {
     }
     this._editor.value = result.text;
     this._editor.dirty = true;
-    const code = this.shadowRoot.querySelector("#code");
-    if (code) code.value = result.text;
-    this._updateEditorTitle();
-    this._updateGutter();
-    this._paintHighlight();
+    if (this._mon) this._mon.setValue(result.text);
+    this._renderTabs();
     this._lintNow();
     this._toast(this._t("formatDone"));
-  }
-
-  _updateGutter() {
-    const gutter = this.shadowRoot.querySelector("#gutter");
-    if (!gutter) return;
-    const lines = this._editor.value.split("\n").length;
-    let text = "";
-    for (let line = 1; line <= lines; line += 1) text += `${line}\n`;
-    gutter.textContent = text;
-  }
-
-  _updateEditorTitle() {
-    const title = this.shadowRoot.querySelector("#editor-title");
-    if (title) {
-      title.textContent = `${this._editor.name}${this._editor.dirty ? " •" : ""}`;
-    }
   }
 
   /* ---------- dialogs & notifications ---------- */
@@ -1677,7 +1897,7 @@ class XiaomiNasFilePanel extends HTMLElement {
       ? `<label class="fe-field"><span>${esc(dialog.fileInput.label)}</span><input type="file" data-role="dialog-files" ${dialog.fileInput.directory ? "webkitdirectory" : "multiple"}></label><div class="fe-file-list" id="selected-files">${selected}</div>`
       : "";
     const footer = dialog.onConfirm
-      ? `<button class="fe-btn" data-action="dialog-cancel">${esc(this._t("cancel"))}</button><button class="fe-btn ${dialog.danger ? "danger" : "primary"}" data-action="dialog-confirm">${esc(dialog.confirmText || this._t("confirm"))}</button>`
+      ? `<button class="fe-btn" data-action="dialog-cancel">${esc(dialog.cancelText || this._t("cancel"))}</button><button class="fe-btn ${dialog.danger ? "danger" : "primary"}" data-action="dialog-confirm">${esc(dialog.confirmText || this._t("confirm"))}</button>`
       : `<button class="fe-btn primary" data-action="dialog-cancel">${esc(this._t("close"))}</button>`;
     root.innerHTML = `
       <div class="fe-backdrop" data-action="backdrop">
@@ -2352,8 +2572,35 @@ class XiaomiNasFilePanel extends HTMLElement {
       case "backdrop":
         if (event.composedPath()[0] === node) this._closeDialog();
         break;
-      case "dialog-cancel":
+      case "dialog-cancel": {
+        // onCancel 是「放弃改动」这类真正的选择，不能只关掉对话框
+        const cancel = this._dialog && this._dialog.onCancel;
         this._closeDialog();
+        if (cancel) cancel();
+        break;
+      }
+      case "ws-tab": {
+        const index = Number(node.dataset.index);
+        if (Number.isInteger(index)) this._activateTab(index);
+        break;
+      }
+      case "ws-tab-close": {
+        const index = Number(node.dataset.index);
+        if (Number.isInteger(index)) {
+          event.stopPropagation();
+          this._closeTab(index);
+        }
+        break;
+      }
+      case "ws-dir":
+        this._toggleTreeDir(node.dataset.path || "/");
+        break;
+      case "ws-file":
+        this._openFromTree(node.dataset.path || "");
+        break;
+      case "ws-side":
+        this._sideOpen = !this._sideOpen;
+        this.shadowRoot.querySelector(".fe-ws")?.classList.toggle("side-open", this._sideOpen);
         break;
       case "dialog-confirm":
         this._confirmDialog();
@@ -2638,9 +2885,6 @@ class XiaomiNasFilePanel extends HTMLElement {
     if (code) {
       this._editor.value = code.value;
       this._editor.dirty = true;
-      this._updateEditorTitle();
-      this._updateGutter();
-      this._paintHighlight();
       this._scheduleLint();
     }
   }
@@ -2709,9 +2953,6 @@ class XiaomiNasFilePanel extends HTMLElement {
         code.setRangeText("  ", code.selectionStart, code.selectionEnd, "end");
         this._editor.value = code.value;
         this._editor.dirty = true;
-        this._updateEditorTitle();
-        this._updateGutter();
-        this._paintHighlight();
       }
     }
   }
@@ -2802,60 +3043,85 @@ class XiaomiNasFilePanel extends HTMLElement {
 
   async _openEditor(name) {
     if (!name) return;
+    const full = joinPath(splitPath(this._path), name);
+    const existing = this._tabs.findIndex((tab) => tab.path === full);
+    if (existing >= 0) {
+      this._activateTab(existing);
+      return;
+    }
     if (!isEditable(name)) {
       this._toast(this._t("unsupportedEdit"), "error");
       return;
     }
     try {
-      const result = await this._api.content(joinPath(splitPath(this._path), name));
+      const result = await this._api.content(full);
       if (result.code !== 0) {
         this._toast(result.msg || this._t("requestFailed"), "error");
         return;
       }
-      this._editor = {
-        path: joinPath(splitPath(this._path), name),
-        name,
-        value: result.data || "",
-        dirty: false,
-      };
+      this._tabs.push({ path: full, name, value: result.data || "", dirty: false });
+      this._tabIndex = this._tabs.length - 1;
+      this._editor = this._tabs[this._tabIndex];
       this._view = "editor";
       this._render();
+      this._primeTree(full);
     } catch (err) {
       this._toast(err.message || this._t("requestFailed"), "error");
     }
   }
 
   async _save() {
+    if (!this._editor) return false;
     try {
       const result = await this._api.save(this._editor.path, this._editor.value);
       if (result.code !== 0) {
         this._toast(result.msg || this._t("savedError"), "error");
-        return;
+        return false;
       }
       this._editor.dirty = false;
-      this._updateEditorTitle();
+      this._renderTabs();
       this._toast(this._t("saved"));
+      return true;
     } catch (err) {
       this._toast(err.message || this._t("savedError"), "error");
+      return false;
     }
   }
 
+  /** 保存所有有改动的标签，任何一个失败就停 */
+  async _saveAll() {
+    for (const tab of this._tabs.slice()) {
+      if (!tab.dirty) continue;
+      try {
+        const result = await this._api.save(tab.path, tab.value);
+        if (result.code !== 0) {
+          this._toast(result.msg || this._t("savedError"), "error");
+          return false;
+        }
+        tab.dirty = false;
+      } catch (err) {
+        this._toast(err.message || this._t("savedError"), "error");
+        return false;
+      }
+    }
+    return true;
+  }
+
   _closeEditor() {
-    if (this._editor.dirty) {
-      this._showDialog({
-        title: this._t("title"),
-        content: `<p>${esc(this._t("unsaved"))}</p>`,
-        confirmText: this._t("confirm"),
-        danger: true,
-        onConfirm: () => {
-          this._view = "list";
-          this._render();
-        },
-      });
+    const exit = () => {
+      this._disposeMonaco();
+      this._tabs = [];
+      this._tabIndex = -1;
+      this._editor = null;
+      this._sideOpen = false;
+      this._view = "list";
+      this._render();
+    };
+    if (this._tabs.some((tab) => tab.dirty)) {
+      this._askUnsaved(exit, () => this._saveAll());
       return;
     }
-    this._view = "list";
-    this._render();
+    exit();
   }
 
   _showCreate(act) {
