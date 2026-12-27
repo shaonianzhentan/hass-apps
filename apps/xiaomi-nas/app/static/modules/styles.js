@@ -87,6 +87,13 @@ button { cursor: pointer; }
   width: 18px; height: 18px; flex: none;
 }
 xiaomi-nas-icon.fe-ico { --mdc-icon-size: 18px; }
+/* shadowRoot 里的 svg 拿不到页面级样式，尺寸与填充色必须在这里补齐，
+   否则图标会按默认 300×150 撑开、并且是纯黑（深色主题上等于看不见）。 */
+xiaomi-nas-icon {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: var(--mdc-icon-size, 20px); height: var(--mdc-icon-size, 20px); flex: none;
+}
+xiaomi-nas-icon svg { width: 100%; height: 100%; display: block; fill: currentColor; }
 
 .fe-list {
   scrollbar-width: thin;
@@ -438,47 +445,6 @@ xiaomi-nas-icon.fe-row-ico { --mdc-icon-size: 22px; }
   border-color: color-mix(in srgb, #d97706 28%, transparent);
 }
 .fe-lint[hidden] { display: none; }
-/* The editor is a full-bleed surface: no card margins, border or radius, so the
-   code area touches the panel edges instead of sitting in a floating box. */
-.fe-editor-surface {
-  flex: 1; min-height: 0; display: flex; overflow: hidden;
-  margin: 0; border: 0; border-radius: 0;
-  background: var(--fe-surface);
-}
-.fe-gutter {
-  margin: 0; padding: 12px 8px; text-align: right; user-select: none;
-  font: 13px/20px ui-monospace, SFMono-Regular, Consolas, monospace;
-  color: var(--disabled-text-color, var(--fe-sub));
-  border-right: 1px solid var(--fe-line);
-  overflow: hidden; white-space: pre; min-width: 48px;
-}
-/* Prism overlay: the <pre> paints the tokens, the textarea on top keeps native
-   editing (caret, undo, IME, selection) with transparent text. Both share one
-   font/padding/scroll box so the two layers never drift apart. */
-.fe-code-wrap { position: relative; flex: 1; min-width: 0; overflow: hidden; }
-.fe-hl, textarea.fe-code {
-  position: absolute; inset: 0; margin: 0; padding: 12px 24px 12px 20px; border: 0;
-  font: 13px/20px ui-monospace, SFMono-Regular, Consolas, monospace;
-  white-space: pre; tab-size: 2; overflow: hidden;
-}
-.fe-hl { color: var(--fe-text); pointer-events: none; }
-.fe-hl code { font: inherit; display: block; }
-textarea.fe-code {
-  background: transparent; color: transparent; caret-color: var(--fe-text);
-  resize: none; outline: 0; overflow: auto;
-}
-textarea.fe-code::selection { color: transparent; background: color-mix(in srgb, var(--fe-accent) 34%, transparent); }
-/* Token palette: each hue is mixed toward the theme's text color, so it stays
-   readable on both a light and a dark HA theme without a second stylesheet. */
-.fe-hl .token.comment, .fe-hl .token.prolog, .fe-hl .token.cdata { color: var(--fe-sub); font-style: italic; }
-.fe-hl .token.punctuation { color: var(--fe-sub); }
-.fe-hl .token.keyword, .fe-hl .token.atrule, .fe-hl .token.selector, .fe-hl .token.doctype { color: color-mix(in srgb, #8b5cf6 72%, var(--fe-text)); }
-.fe-hl .token.string, .fe-hl .token.char, .fe-hl .token.scalar, .fe-hl .token.attr-value { color: color-mix(in srgb, #16a34a 78%, var(--fe-text)); }
-.fe-hl .token.number, .fe-hl .token.boolean, .fe-hl .token.constant, .fe-hl .token.null, .fe-hl .token.important { color: color-mix(in srgb, #d97706 80%, var(--fe-text)); }
-.fe-hl .token.function, .fe-hl .token.function-name, .fe-hl .token.builtin { color: color-mix(in srgb, #2563eb 74%, var(--fe-text)); }
-.fe-hl .token.property, .fe-hl .token.key, .fe-hl .token.attr-name, .fe-hl .token.tag, .fe-hl .token.class-name { color: color-mix(in srgb, #0891b2 76%, var(--fe-text)); }
-.fe-hl .token.variable, .fe-hl .token.environment, .fe-hl .token.parameter, .fe-hl .token.symbol { color: color-mix(in srgb, #dc2626 68%, var(--fe-text)); }
-.fe-hl .token.operator { color: var(--fe-sub); }
 
 /* --------------------------------------------------------- popup layers */
 .fe-menu-layer, .fe-dialog-layer { position: absolute; inset: 0; pointer-events: none; display: none; }
@@ -501,6 +467,7 @@ textarea.fe-code::selection { color: transparent; background: color-mix(in srgb,
 .fe-menu-item:hover { background: var(--fe-hover); }
 .fe-menu-check { margin-left: auto; color: var(--fe-accent); opacity: .9; }
 .fe-menu-item.danger { color: var(--fe-danger); }
+.fe-menu-item[disabled] { opacity: .45; cursor: default; pointer-events: none; }
 
 .fe-backdrop {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
@@ -734,79 +701,143 @@ textarea.fe-code::selection { color: transparent; background: color-mix(in srgb,
   .fe-divider { display: none; }
   .fe-editor-bar { padding: 10px 12px; }
 }
-
-/* ---------- 编辑器工作区：PC 左树右编辑，手机树做抽屉 ---------- */
+/* ---------- 编辑器：照 VS Code 的壳（活动栏 / 资源管理器 / 标签 / 状态栏） ---------- */
+/* 顶部不再有页面级标题条：返回与保存都不在界面上出现，
+   回文件列表走左侧活动栏的第一个图标，保存走 Ctrl+S（手机上走状态栏右侧按钮）。
+   颜色一律走 HA 主题变量，深浅主题自动跟随。 */
 #editor-pane { flex: 1; min-height: 0; display: flex; }
-.fe-ws { display: flex; flex: 1; min-width: 0; position: relative; }
+.fe-ws { display: flex; flex: 1; min-width: 0; position: relative; background: var(--fe-bg); }
+
+.fe-ws-act {
+  width: 48px; flex: 0 0 48px; display: flex; flex-direction: column;
+  background: color-mix(in srgb, var(--fe-text) 9%, var(--fe-bg));
+}
+.fe-ws-act-btn {
+  position: relative; width: 48px; height: 44px; padding: 0; border: 0;
+  background: transparent; color: var(--fe-sub);
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.fe-ws-act-btn xiaomi-nas-icon { --mdc-icon-size: 20px; }
+.fe-ws-act-btn:hover { color: var(--fe-text); }
+.fe-ws-act-btn.on { color: var(--fe-text); }
+.fe-ws-act-btn.on::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 2px; background: var(--fe-text);
+}
+
 .fe-ws-side {
-  width: 240px; flex: 0 0 240px; display: flex; flex-direction: column; min-height: 0;
-  border-right: 1px solid var(--fe-line); background: var(--fe-surface);
+  width: 260px; flex: 0 0 260px; display: flex; flex-direction: column; min-height: 0;
+  background: color-mix(in srgb, var(--fe-text) 5%, var(--fe-bg));
 }
+.fe-ws.noside .fe-ws-side { display: none; }
 .fe-ws-side-head {
-  height: 38px; flex: 0 0 38px; display: flex; align-items: center; padding: 0 12px;
-  font-size: 12px; letter-spacing: .06em; color: var(--fe-sub);
+  height: 35px; flex: 0 0 35px; display: flex; align-items: center; padding: 0 16px;
+  font-size: 11px; letter-spacing: .08em; color: var(--fe-sub);
 }
-.fe-ws-tree { flex: 1; overflow: auto; padding: 0 8px 8px; font-size: var(--fe-font-s); }
+.fe-ws-tree { flex: 1; overflow: auto; padding: 0 0 12px; font-size: var(--fe-font-s); }
 .fe-ws-row {
-  height: 28px; display: flex; align-items: center; gap: 6px; border-radius: 6px;
-  padding: 0 8px; cursor: pointer; white-space: nowrap;
+  height: 22px; display: flex; align-items: center; gap: 4px; padding-right: 8px;
+  cursor: pointer; white-space: nowrap; color: var(--fe-text);
 }
 .fe-ws-row:hover { background: var(--fe-hover); }
-.fe-ws-row.on { background: var(--fe-selected); color: var(--fe-accent); }
+.fe-ws-row.on { background: color-mix(in srgb, var(--fe-text) 12%, transparent); }
 .fe-ws-row.ro { opacity: .55; }
-.fe-ws-caret { width: 10px; flex: 0 0 10px; color: var(--fe-sub); font-size: 10px; }
-.fe-ws-ico { width: 14px; flex: 0 0 14px; text-align: center; font-size: 11px; color: var(--fe-icon); }
-.fe-ws-ico.dir { color: var(--fe-ha-dir); }
-.fe-ws-tree-err { padding: 16px 8px; color: var(--fe-sub); font-size: var(--fe-font-xs); }
+.fe-ws-caret {
+  width: 14px; flex: 0 0 14px; display: flex; align-items: center; justify-content: center;
+  color: var(--fe-sub);
+}
+.fe-ws-caret xiaomi-nas-icon { --mdc-icon-size: 14px; transition: transform .12s ease; }
+.fe-ws-caret.open xiaomi-nas-icon { transform: rotate(90deg); }
+xiaomi-nas-icon.fe-ws-ico { --mdc-icon-size: 15px; width: 15px; flex: 0 0 15px; color: var(--fe-icon); }
+xiaomi-nas-icon.fe-ws-ico.dir { color: var(--fe-ha-dir); }
+.fe-ws-tree-err { padding: 16px; color: var(--fe-sub); font-size: var(--fe-font-xs); }
+
 .fe-ws-main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--fe-bg); }
+
+/* 标签栏就是编辑区的最上沿，没有额外的标题条 */
 .fe-ws-tabs {
-  height: 38px; flex: 0 0 38px; display: flex; overflow-x: auto;
-  border-bottom: 1px solid var(--fe-line); background: var(--fe-surface);
+  height: 35px; flex: 0 0 35px; display: flex; align-items: stretch;
+  background: color-mix(in srgb, var(--fe-text) 7%, var(--fe-bg));
 }
-.fe-ws-tabs::-webkit-scrollbar { height: 0; }
+.fe-ws-nav, .fe-ws-more {
+  width: 34px; flex: none; padding: 0; border: 0; background: transparent; color: var(--fe-sub);
+  display: none; align-items: center; justify-content: center; cursor: pointer;
+}
+.fe-ws-nav xiaomi-nas-icon, .fe-ws-more xiaomi-nas-icon { --mdc-icon-size: 18px; }
+.fe-ws-nav:hover, .fe-ws-more:hover { color: var(--fe-text); background: var(--fe-hover); }
+.fe-ws-more { display: flex; margin-left: auto; }
+.fe-ws-tablist { display: flex; align-items: stretch; min-width: 0; overflow-x: auto; }
+.fe-ws-tablist::-webkit-scrollbar { height: 0; }
 .fe-ws-tab {
-  display: flex; align-items: center; gap: 8px; padding: 0 10px 0 14px; font-size: var(--fe-font-s);
-  color: var(--fe-sub); border-right: 1px solid var(--fe-line); white-space: nowrap;
-  position: relative; cursor: pointer;
+  position: relative; display: flex; align-items: center; gap: 6px;
+  padding: 0 6px 0 12px; font-size: var(--fe-font-s);
+  color: var(--fe-sub); white-space: nowrap; cursor: pointer;
+  border-right: 1px solid var(--fe-line);
 }
+.fe-ws-tab:hover { color: var(--fe-text); }
 .fe-ws-tab.act { color: var(--fe-text); background: var(--fe-bg); }
 .fe-ws-tab.act::after {
   content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--fe-accent);
 }
 .fe-ws-tab-x {
-  width: 20px; height: 20px; border: 0; background: transparent; color: var(--fe-sub);
-  font-size: 14px; border-radius: 4px; cursor: pointer; display: flex; align-items: center;
-  justify-content: center; padding: 0;
+  width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: var(--fe-sub); font-size: 15px; line-height: 1;
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
 }
-.fe-ws-tab-x:hover { background: var(--fe-hover); }
-.fe-ws-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fe-accent); display: block; }
+.fe-ws-tab-x:hover { background: var(--fe-hover); color: var(--fe-text); }
+.fe-ws-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--fe-text); }
 .fe-ws-editor { position: relative; flex: 1; min-height: 0; }
+
 .fe-ws-status {
-  height: 26px; flex: 0 0 26px; display: flex; align-items: center; justify-content: space-between;
-  padding: 0 14px; font-size: var(--fe-font-xs); color: var(--fe-sub);
-  border-top: 1px solid var(--fe-line); background: var(--fe-surface);
+  height: 22px; flex: 0 0 22px; display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 0 10px; font-size: 11.5px;
+  /* 状态栏压深一档主色：深浅主题下白字都够清楚，观感仍是 VS Code 那条蓝 */
+  background: color-mix(in srgb, var(--fe-accent) 62%, #000);
+  color: #ffffff;
 }
+.fe-ws-status-r { display: inline-flex; align-items: center; gap: 14px; }
+.fe-ws-status-r b { font-weight: 400; }
+.fe-ws-status-l { display: inline-flex; align-items: center; gap: 12px; min-width: 0; }
+/* 语法检查结果挪到状态栏，和 VS Code 一样挂在左下角 */
+.fe-ws-status-l #lint { opacity: .9; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fe-ws-status-l #lint.warn { font-weight: 600; }
+.fe-ws-save {
+  display: none; padding: 2px 9px; border: 0; border-radius: 4px; cursor: pointer;
+  font: inherit; color: inherit; background: color-mix(in srgb, currentColor 22%, transparent);
+}
+
 .fe-ws-scrim { display: none; }
 
 @media (max-width: 870px) {
+  /* 手机上活动栏没有位置：靠标签栏最左的 ≡ 拉抽屉 */
+  .fe-ws-act { display: none; }
+  .fe-ws-nav { display: flex; }
+  /* 抽屉夹在标签栏和状态栏之间：≡ 和 ⋯ 始终露在外面，能开也能关 */
   .fe-ws-side {
-    position: absolute; top: 0; bottom: 0; left: 0; z-index: 20; width: 260px;
-    flex-basis: 260px; box-shadow: 12px 0 24px rgba(0, 0, 0, .35);
+    position: absolute; top: 35px; bottom: 22px; left: 0; z-index: 20; width: 268px;
+    flex-basis: 268px; box-shadow: 12px 0 24px rgba(0, 0, 0, .28);
     transform: translateX(-100%); transition: transform .18s ease;
   }
   .fe-ws.side-open .fe-ws-side { transform: translateX(0); }
   .fe-ws.side-open .fe-ws-scrim {
-    display: block; position: absolute; inset: 0; z-index: 15; background: rgba(0, 0, 0, .45);
+    display: block; position: absolute; left: 0; right: 0; top: 35px; bottom: 22px;
+    z-index: 15; background: rgba(0, 0, 0, .38);
   }
+  .fe-ws-save { display: inline-flex; }
+  .fe-ws-row { height: 30px; }
+  .fe-ws-tab { max-width: 46%; padding: 0 4px 0 10px; }
+  .fe-ws-status { padding: 0 8px; font-size: 12px; }
+  .fe-ws-status-r { gap: 10px; }
 }
-  /* Monaco 首次加载约 12 MB，等待期间给个转圈，避免一片空白 */
-  .fe-ws-loading {
-    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-    gap: 10px; color: var(--secondary-text-color, #9aa0a6); font-size: 13px; background: #1b1d23;
-  }
-  .fe-ws-spin {
-    width: 16px; height: 16px; border-radius: 50%;
-    border: 2px solid rgba(255, 255, 255, .18); border-top-color: #4c8dff;
-    animation: fe-ws-spin .8s linear infinite;
-  }
-  @keyframes fe-ws-spin { to { transform: rotate(360deg); } }`;
+
+/* Monaco 首次加载约 12 MB，等待期间给个转圈，避免一片空白 */
+.fe-ws-loading {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  gap: 10px; background: var(--fe-bg); color: var(--fe-sub); font-size: 13px;
+}
+.fe-ws-spin {
+  width: 16px; height: 16px; border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--fe-text) 16%, transparent);
+  border-top-color: var(--fe-accent);
+  animation: fe-ws-spin .8s linear infinite;
+}
+@keyframes fe-ws-spin { to { transform: rotate(360deg); } }`;

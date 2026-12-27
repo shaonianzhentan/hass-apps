@@ -260,6 +260,7 @@ class XiaomiNasFilePanel extends HTMLElement {
     this._treeCache = new Map();
     this._treeOpen = null;
     this._sideOpen = false;
+    this._sideHidden = false;
     this._mon = null;
     this._dialog = null;
     this._preview = null;
@@ -689,28 +690,16 @@ class XiaomiNasFilePanel extends HTMLElement {
     const topbar = this.shadowRoot.querySelector("#topbar");
     const app = this.shadowRoot.querySelector("#app");
     if (app) app.style.setProperty("--fe-header-h", `${this._haHeaderHeight()}px`);
-    // The editor bar keeps its divider inside its own height (see .fe-topbar-editor),
-    // so the 1px border can't push it 1px past HA's header.
-    topbar.classList.toggle("fe-topbar-editor", this._view === "editor");
+    // 编辑器视图照 VS Code：没有页面级标题条，标签栏就是最上沿。
+    // 返回走活动栏，保存走 Ctrl+S / 手机上的状态栏按钮，这里整条收起。
     if (this._view === "editor") {
-      const mode = editorMode(this._editor.name) || this._t("readOnly");
-      const formattable = lintKind(this._editor.name);
-      // One row only, but stretched to HA's header height (--header-height, 56px)
-      // so the panel's bar lines up with the sidebar's own header.
-      topbar.innerHTML = `
-        <div class="fe-commandbar fe-commandbar-editor">
-          ${this._sidebarHidden() ? this._iconButton("ha-menu", "mdi:menu", this._t("showHideSidebar")) : ""}
-          ${this._iconButton("back", "mdi:arrow-left", this._t("cancel"))}
-          ${this._isCompact() ? this._iconButton("ws-side", "mdi:file-tree", this._t("explorer")) : ""}
-          <div class="fe-brand"><strong id="editor-title">${esc(this._editor.name)}${this._editor.dirty ? " •" : ""}</strong></div>
-          <span class="fe-badge">${esc(mode)}</span>
-          <span class="fe-lint" id="lint" hidden></span>
-          <span class="fe-spacer"></span>
-          ${formattable ? this._topButton("format", "mdi:auto-fix", this._t("format")) : ""}
-          <button class="fe-btn primary" data-action="save" title="${esc(this._t("save"))}"><xiaomi-nas-icon class="fe-ico" icon="mdi:content-save"></xiaomi-nas-icon><span class="fe-btn-label">${esc(this._t("save"))}</span></button>
-        </div>`;
+      topbar.hidden = true;
+      topbar.classList.remove("fe-topbar-editor");
+      topbar.innerHTML = "";
       return;
     }
+    topbar.hidden = false;
+    topbar.classList.remove("fe-topbar-editor");
 
     // The sidebar toggle is only useful while HA's sidebar is out of sight;
     // with a docked sidebar the header stays clean.
@@ -1506,7 +1495,11 @@ class XiaomiNasFilePanel extends HTMLElement {
     const view = this.shadowRoot.querySelector("#editor-pane");
     const tab = this._editor || { name: "", dirty: false };
     view.innerHTML = `
-      <div class="fe-ws${this._sideOpen ? " side-open" : ""}">
+      <div class="fe-ws${this._sideOpen ? " side-open" : ""}${this._sideHidden ? " noside" : ""}">
+        <div class="fe-ws-act">
+          <button class="fe-ws-act-btn" data-action="ws-back" title="${esc(this._t("fileList"))}" aria-label="${esc(this._t("fileList"))}"><xiaomi-nas-icon icon="mdi:view-list"></xiaomi-nas-icon></button>
+          <button class="fe-ws-act-btn${this._sideHidden ? "" : " on"}" data-action="ws-side" title="${esc(this._t("explorer"))}" aria-label="${esc(this._t("explorer"))}"><xiaomi-nas-icon icon="mdi:folder-open-outline"></xiaomi-nas-icon></button>
+        </div>
         <aside class="fe-ws-side">
           <div class="fe-ws-side-head">${esc(this._t("explorer"))}</div>
           <div class="fe-ws-tree" id="ws-tree"></div>
@@ -1516,30 +1509,95 @@ class XiaomiNasFilePanel extends HTMLElement {
           <div class="fe-ws-tabs" id="ws-tabs"></div>
           <div class="fe-ws-editor" id="ws-editor"></div>
           <div class="fe-ws-status">
-            <span id="ws-pos">${esc(this._t("lineOne"))}</span>
-            <span><b id="ws-lang">${esc(editorMode(tab.name) || this._t("readOnly"))}</b> · UTF-8</span>
+            <span class="fe-ws-status-l"><span id="lint" hidden></span><span id="ws-pos">${esc(this._t("lineOne"))}</span></span>
+            <span class="fe-ws-status-r"><b id="ws-lang">${esc(editorMode(tab.name) || this._t("readOnly"))}</b><span>UTF-8</span><button class="fe-ws-save" data-action="save">${esc(this._t("save"))}</button></span>
           </div>
         </div>
       </div>`;
     this._renderTabs();
     this._renderTree();
     this._mountMonaco();
+    if (this._editor) this._scheduleLint();
   }
 
-  /* ---------- editor: 工作区（目录树 + 标签 + Monaco） ---------- */
+  /* ---------- editor: 工作区（活动栏 + 目录树 + 标签 + Monaco + 状态栏） ---------- */
+
+  /** PC 上收放侧栏，手机上开关抽屉：两种屏幕各有各的做法 */
+  _toggleSide() {
+    if (this._isCompact()) {
+      this._sideOpen = !this._sideOpen;
+      this.shadowRoot.querySelector(".fe-ws")?.classList.toggle("side-open", this._sideOpen);
+      return;
+    }
+    this._sideHidden = !this._sideHidden;
+    const ws = this.shadowRoot.querySelector(".fe-ws");
+    if (ws) ws.classList.toggle("noside", this._sideHidden);
+    this.shadowRoot
+      .querySelectorAll(".fe-ws-act-btn")
+      .forEach((btn) => {
+        if (btn.dataset.action === "ws-side") btn.classList.toggle("on", !this._sideHidden);
+      });
+  }
+
+  /** 标签栏右侧的 ⋯：保存 / 全部保存 / 格式化 / 关闭其他 / 关闭全部 */
+  _openWsMenu() {
+    const layer = this.shadowRoot.querySelector("#menu-layer");
+    if (!layer) return;
+    this._closeRowMenu();
+    const canFormat = Boolean(this._editor && lintKind(this._editor.name));
+    const dirty = this._tabs.some((tab) => tab.dirty);
+    const many = this._tabs.length > 1;
+    layer.innerHTML = `
+      <div class="fe-menu" style="top:37px;right:6px;min-width:168px">
+        ${this._menuItem("ws-back", "mdi:view-list", this._t("fileList"))}
+        <div class="fe-menu-sep"></div>
+        ${this._menuItem("save", "mdi:content-save", this._t("save"), false, !this._editor || !this._editor.dirty)}
+        ${this._menuItem("save-all", "mdi:content-save", this._t("saveAll"), false, !dirty)}
+        ${canFormat ? this._menuItem("format", "mdi:auto-fix", this._t("format")) : ""}
+        ${this._menuItem("ws-close-others", "mdi:close", this._t("closeOthers"), false, !many)}
+        ${this._menuItem("ws-back", "mdi:close", this._t("closeAll"), true, false)}
+      </div>`;
+    layer.classList.add("show");
+    this._menu = true;
+  }
+
+  /** 关掉除当前标签外的其它标签；有改动先问一句 */
+  _closeOtherTabs() {
+    const keep = this._tabs[this._tabIndex];
+    if (!keep) return;
+    const drop = this._tabs.filter((tab) => tab !== keep);
+    if (!drop.length) return;
+    const run = () => {
+      this._tabs = [keep];
+      this._tabIndex = 0;
+      this._editor = keep;
+      this._renderEditor();
+      this._primeTree(keep.path);
+    };
+    if (drop.some((tab) => tab.dirty)) {
+      this._askUnsaved(run, () => this._saveAll().then((ok) => ok && run()));
+      return;
+    }
+    run();
+  }
 
   _renderTabs() {
     const bar = this.shadowRoot.querySelector("#ws-tabs");
     if (!bar) return;
-    bar.innerHTML = this._tabs
+    const tabs = this._tabs
       .map(
         (tab, index) => `
         <div class="fe-ws-tab${index === this._tabIndex ? " act" : ""}" data-action="ws-tab" data-index="${index}" title="${esc(tab.path)}">
           <span class="fe-ws-tab-name">${esc(tab.name)}</span>
-          <button class="fe-ws-tab-x" data-action="ws-tab-close" data-index="${index}" title="${esc(this._t("close"))}">${tab.dirty ? '<span class="fe-ws-dot"></span>' : "×"}</button>
+          ${tab.dirty ? '<span class="fe-ws-dot"></span>' : ""}
+          <button class="fe-ws-tab-x" data-action="ws-tab-close" data-index="${index}" title="${esc(this._t("close"))}">&times;</button>
         </div>`
       )
       .join("");
+    bar.innerHTML = `
+      <button class="fe-ws-nav" data-action="ws-side" title="${esc(this._t("explorer"))}" aria-label="${esc(this._t("explorer"))}"><xiaomi-nas-icon icon="mdi:menu"></xiaomi-nas-icon></button>
+      <div class="fe-ws-tablist">${tabs}</div>
+      <button class="fe-ws-more" data-action="ws-menu" title="${esc(this._t("moreOptions"))}" aria-label="${esc(this._t("moreOptions"))}"><xiaomi-nas-icon icon="mdi:dots-horizontal"></xiaomi-nas-icon></button>`;
   }
 
   async _renderTree() {
@@ -1557,57 +1615,39 @@ class XiaomiNasFilePanel extends HTMLElement {
       }
     }
     if (!this._treeOpen) this._treeOpen = new Set([root]);
+
+    // 和 VS Code 一样：目录在前、文件在后，都按名称排；文件名直接列出来
+    const order = (list) =>
+      list.slice().sort((a, b) => {
+        const da = a.type === "dir" ? 0 : 1;
+        const db = b.type === "dir" ? 0 : 1;
+        if (da !== db) return da - db;
+        return String(a.name).localeCompare(String(b.name), "zh-Hans-CN");
+      });
+
     const rows = [];
     const walk = (path, depth) => {
       const list = this._treeCache.get(path);
       if (!list) return;
-      const dirs = list.filter((it) => it.type === "folder");
-      dirs.forEach((dir) => {
-        const full = joinPath(path, dir.name);
-        const open = this._treeOpen.has(full);
-        rows.push(
-          `<div class="fe-ws-row${this._editor && this._editor.path === full ? " on" : ""}" data-action="ws-dir" data-path="${esc(full)}" style="padding-left:${8 + depth * 16}px"><span class="fe-ws-caret">${open ? "▾" : "▸"}</span><span class="fe-ws-ico dir">▣</span>${esc(dir.name)}</div>`
-        );
-        if (!open) return;
-        const kids = this._treeCache.get(full);
-        if (kids) {
-          kids
-            .filter((it) => it.type !== "folder")
-            .forEach((file) => {
-              const fp = joinPath(full, file.name);
-              const active = this._editor && this._editor.path === fp;
-              rows.push(
-                `<div class="fe-ws-row${active ? " on" : ""}${isEditable(file.name) ? "" : " ro"}" data-action="ws-file" data-path="${esc(fp)}" style="padding-left:${8 + (depth + 1) * 16}px"><span class="fe-ws-caret"></span><span class="fe-ws-ico">◻</span>${esc(file.name)}</div>`
-              );
-            });
-          walk(full, depth + 1);
+      const pad = 8 + depth * 16;
+      order(list).forEach((item) => {
+        const full = joinPath(path, item.name);
+        const active = Boolean(this._editor && this._editor.path === full);
+        if (item.type === "dir") {
+          const open = this._treeOpen.has(full);
+          rows.push(
+            `<div class="fe-ws-row${active ? " on" : ""}" data-action="ws-dir" data-path="${esc(full)}" style="padding-left:${pad}px"><span class="fe-ws-caret${open ? " open" : ""}"><xiaomi-nas-icon icon="mdi:chevron-right"></xiaomi-nas-icon></span><xiaomi-nas-icon class="fe-ws-ico dir" icon="mdi:folder"></xiaomi-nas-icon>${esc(item.name)}</div>`
+          );
+          if (open) walk(full, depth + 1);
+          return;
         }
+        rows.push(
+          `<div class="fe-ws-row${active ? " on" : ""}${isEditable(item.name) ? "" : " ro"}" data-action="ws-file" data-path="${esc(full)}" style="padding-left:${pad}px"><span class="fe-ws-caret"></span><xiaomi-nas-icon class="fe-ws-ico" icon="mdi:file"></xiaomi-nas-icon>${esc(item.name)}</div>`
+        );
       });
     };
-    // 根目录本身不显示，直接从它的子目录开始
-    this._treeCache.get(root).forEach((dir) => {
-      if (dir.type !== "folder") return;
-      const full = joinPath(root, dir.name);
-      const open = this._treeOpen.has(full);
-      rows.push(
-        `<div class="fe-ws-row${this._editor && this._editor.path === full ? " on" : ""}" data-action="ws-dir" data-path="${esc(full)}" style="padding-left:8px"><span class="fe-ws-caret">${open ? "▾" : "▸"}</span><span class="fe-ws-ico dir">▣</span>${esc(dir.name)}</div>`
-      );
-      if (open) {
-        const kids = this._treeCache.get(full);
-        if (kids) {
-          kids
-            .filter((it) => it.type !== "folder")
-            .forEach((file) => {
-              const fp = joinPath(full, file.name);
-              const active = this._editor && this._editor.path === fp;
-              rows.push(
-                `<div class="fe-ws-row${active ? " on" : ""}${isEditable(file.name) ? "" : " ro"}" data-action="ws-file" data-path="${esc(fp)}" style="padding-left:24px"><span class="fe-ws-caret"></span><span class="fe-ws-ico">◻</span>${esc(file.name)}</div>`
-              );
-            });
-          walk(full, 1);
-        }
-      }
-    });
+
+    walk(root, 0);
     box.innerHTML = rows.join("") || `<div class="fe-ws-tree-err">${esc(this._t("emptyDir"))}</div>`;
   }
 
@@ -1706,10 +1746,14 @@ class XiaomiNasFilePanel extends HTMLElement {
   async _closeTab(index) {
     const tab = this._tabs[index];
     if (!tab) return;
+    const last = this._tabs.length === 1;
     const drop = () => {
       this._tabs.splice(index, 1);
       if (!this._tabs.length) {
         this._disposeMonaco();
+        this._sideOpen = false;
+        const pane = this.shadowRoot.querySelector("#editor-pane");
+        if (pane) pane.innerHTML = "";
         this._view = "list";
         this._render();
         return;
@@ -1719,11 +1763,16 @@ class XiaomiNasFilePanel extends HTMLElement {
       this._editor = this._tabs[next];
       this._renderEditor();
     };
-    if (tab.dirty) {
-      this._askUnsaved(drop, () => this._save().then((ok) => ok && drop()));
-      return;
-    }
-    drop();
+    const go = () => {
+      if (tab.dirty) {
+        this._askUnsaved(drop, () => this._save().then((ok) => ok && drop()));
+        return;
+      }
+      drop();
+    };
+    // 关掉最后一个标签就等于退出编辑模式，先问一次
+    if (last) this._askExit(go);
+    else go();
   }
 
   /** 未保存提示：保存并继续 / 放弃改动 / 点外面取消 */
@@ -1740,6 +1789,21 @@ class XiaomiNasFilePanel extends HTMLElement {
         return true;
       },
       onCancel: () => proceed(),
+    });
+  }
+
+  /** 退出编辑模式（关掉所有标签回文件列表）前的二次确认。 */
+  _askExit(proceed) {
+    this._showDialog({
+      title: this._t("exitTitle"),
+      content: `<p>${esc(this._t("exitBody"))}</p>`,
+      confirmText: this._t("exitConfirm"),
+      cancelText: this._t("cancel"),
+      danger: true,
+      onConfirm: async () => {
+        proceed();
+        return true;
+      },
     });
   }
 
@@ -1817,7 +1881,7 @@ class XiaomiNasFilePanel extends HTMLElement {
    */
   _lintNow() {
     const chip = this.shadowRoot.querySelector("#lint");
-    if (!chip) return;
+    if (!chip || !this._editor) return;
     const kind = lintKind(this._editor.name);
     if (!kind) {
       chip.hidden = true;
@@ -2606,8 +2670,19 @@ class XiaomiNasFilePanel extends HTMLElement {
         this._openFromTree(node.dataset.path || "");
         break;
       case "ws-side":
-        this._sideOpen = !this._sideOpen;
-        this.shadowRoot.querySelector(".fe-ws")?.classList.toggle("side-open", this._sideOpen);
+        this._toggleSide();
+        break;
+      case "ws-back":
+        this._closeEditor();
+        break;
+      case "ws-menu":
+        this._openWsMenu();
+        break;
+      case "save-all":
+        this._saveAll().then((ok) => ok && this._toast(this._t("saved")));
+        break;
+      case "ws-close-others":
+        this._closeOtherTabs();
         break;
       case "dialog-confirm":
         this._confirmDialog();
@@ -2847,7 +2922,7 @@ class XiaomiNasFilePanel extends HTMLElement {
       default:
         break;
     }
-    if (this._menu && action !== "more") this._closeMenu();
+    if (this._menu && action !== "more" && action !== "ws-menu") this._closeMenu();
     if (
       this._rowMenu &&
       [
@@ -2914,7 +2989,9 @@ class XiaomiNasFilePanel extends HTMLElement {
     if ((event.ctrlKey || event.metaKey) && (event.key || "").toLowerCase() === "s") {
       if (this._view === "editor") {
         event.preventDefault();
-        this._save();
+        // Ctrl+S 存当前，Ctrl+Shift+S 全部保存，和 VS Code 一致
+        if (event.shiftKey) this._saveAll().then((ok) => ok && this._toast(this._t("saved")));
+        else this._save();
       }
       return;
     }
@@ -3122,13 +3199,16 @@ class XiaomiNasFilePanel extends HTMLElement {
       this._editor = null;
       this._sideOpen = false;
       this._view = "list";
+      // 工作区的 DOM 一起清掉，否则回到列表后还留着一份隐藏的旧标签
+      const pane = this.shadowRoot.querySelector("#editor-pane");
+      if (pane) pane.innerHTML = "";
       this._render();
     };
     if (this._tabs.some((tab) => tab.dirty)) {
       this._askUnsaved(exit, () => this._saveAll());
       return;
     }
-    exit();
+    this._askExit(exit);
   }
 
   _showCreate(act) {

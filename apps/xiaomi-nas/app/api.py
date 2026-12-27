@@ -9,6 +9,7 @@
     GET    /api/health                状态
     GET    /api/list?path=/我的照片    文件列表
     GET    /api/file?path=/a.iso      下载（透传 Range）
+    GET    /api/sign?path=/a.mp4      签发短时只读签名（给 <video>/<img> 这类挂不上头的请求）
     GET    /api/text?path=/a.yaml     读取文本（<= 2MB）
     PUT    /api/upload?path=/a.txt    上传（body 即文件，需 Content-Length）
     PUT    /api/text?path=/a.txt      保存文本（body 即内容）
@@ -24,6 +25,7 @@ import json
 import logging
 import mimetypes
 import os
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -33,6 +35,9 @@ from dav import DavError, LimitedReader
 LOGGER = logging.getLogger("api")
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 TEXT_LIMIT = 2 * 1024 * 1024
+# /api/sign 签出来的地址的有效期。要覆盖一部片子的完整观看时长，
+# 因为拖进度条会重新发 Range 请求，签名过期就 401。
+SIGN_TTL = 6 * 3600
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -93,8 +98,29 @@ class Handler(BaseHTTPRequestHandler):
             password, self.auth_password
         )
 
+    # ---------- 签名授权（给浏览器直接发起的请求用）----------
+    def _sign(self, target: str, exp: int) -> str:
+        """HMAC-SHA256(auth_password, 路径 + 过期时间)：只读、只绑这一个文件。"""
+        msg = "%s\n%d" % (target, exp)
+        return hmac.new(self.auth_password.encode(), msg.encode(), "sha256").hexdigest()
+
+    def _verify_sign(self) -> bool:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        try:
+            exp = int((qs.get("exp") or [""])[0])
+        except ValueError:
+            return False
+        sig = (qs.get("sig") or [""])[0]
+        if not sig or exp < time.time():
+            return False
+        return hmac.compare_digest(sig, self._sign(self._full_path(), exp))
+
     def _guard(self) -> bool:
         if self._authed():
+            return True
+        # <video>/<img> 由浏览器自己发请求，挂不上 Authorization 头，
+        # 放行 /api/sign 签出来的短时签名（只对 GET /api/file 生效）
+        if self.command == "GET" and self._api() == "/file" and self._verify_sign():
             return True
         body = b"401 Unauthorized"
         self.send_response(401)
@@ -165,6 +191,12 @@ class Handler(BaseHTTPRequestHandler):
             if route == "/list":
                 target = self._full_path()
                 return self._json({"ok": True, "path": target, "items": self.dav.listdir(target)})
+            if route == "/sign":
+                target = self._full_path()
+                exp = int(time.time()) + SIGN_TTL
+                return self._json(
+                    {"ok": True, "path": target, "exp": exp, "sig": self._sign(target, exp)}
+                )
             if route == "/file":
                 return self._download()
             if route == "/text":
@@ -355,10 +387,20 @@ class Handler(BaseHTTPRequestHandler):
         conn, resp = self.dav.open_read(target, range_header)
         try:
             self.send_response(resp.status)
-            for key in ("Content-Type", "Content-Length", "Content-Range", "Last-Modified", "ETag"):
+            for key in (
+                "Content-Type",
+                "Content-Length",
+                "Content-Range",
+                "Accept-Ranges",
+                "Last-Modified",
+                "ETag",
+            ):
                 val = resp.getheader(key)
                 if val:
                     self.send_header(key, val)
+            # 设备没声明可续传也要告诉浏览器：这里能发 Range 拖进度
+            if not resp.getheader("Accept-Ranges"):
+                self.send_header("Accept-Ranges", "bytes")
             if not resp.getheader("Content-Type"):
                 self.send_header("Content-Type", "application/octet-stream")
             name = os.path.basename(target.rstrip("/"))

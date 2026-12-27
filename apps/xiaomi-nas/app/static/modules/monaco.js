@@ -106,39 +106,123 @@ function setupWorkers() {
   };
 }
 
-function defineTheme(monaco) {
-  monaco.editor.defineTheme("xiaomi-nas", {
-    base: "vs-dark",
+/** #rgb / #rrggbb / rgb(...) 统一成 #rrggbb，认不出来就返回 null */
+function parseColor(text) {
+  const s = String(text || "").trim();
+  let m = s.match(/^#([0-9a-f]{6})$/i);
+  if (m) return `#${m[1]}`.toLowerCase();
+  m = s.match(/^#([0-9a-f]{3})$/i);
+  if (m) {
+    const h = m[1];
+    return `#${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}`.toLowerCase();
+  }
+  m = s.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
+  if (m) {
+    const hex = (n) => Number(n).toString(16).padStart(2, "0");
+    return `#${hex(m[1])}${hex(m[2])}${hex(m[3])}`;
+  }
+  return null;
+}
+
+/**
+ * 把面板上的主题变量（--fe-bg / --fe-text）解析成 #rrggbb。
+ * 编辑器底色必须和编辑区底色一致，深浅主题跟随 HA 走，不能写死一种。
+ */
+function readColor(el, name, fallback) {
+  try {
+    // 变量就定义在 :host 上，先从元素自己身上取（这里已是最终颜色值）
+    const own = parseColor(getComputedStyle(el).getPropertyValue(name));
+    if (own) return own;
+  } catch (error) {
+    /* 静态预览里没有主题变量，接着试下一招 */
+  }
+  try {
+    const host = el.getRootNode().host || document.documentElement;
+    const probe = document.createElement("span");
+    probe.style.color = `var(${name})`;
+    host.appendChild(probe);
+    const painted = parseColor(getComputedStyle(probe).color);
+    probe.remove();
+    if (painted) return painted;
+  } catch (error) {
+    /* 同样退回默认值 */
+  }
+  return fallback;
+}
+
+function luminance(hex) {
+  const n = parseInt(String(hex).replace("#", ""), 16);
+  return (((n >> 16) & 255) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000;
+}
+
+const DARK_RULES = [
+  { token: "comment", foreground: "6a6a76", fontStyle: "italic" },
+  { token: "string", foreground: "8ec07c" },
+  { token: "number", foreground: "b5cea8" },
+  { token: "keyword", foreground: "c586c0" },
+  { token: "type", foreground: "4ec9b0" },
+  { token: "function", foreground: "dcdcaa" },
+  { token: "variable", foreground: "9cdcfe" },
+];
+
+const LIGHT_RULES = [
+  { token: "comment", foreground: "6a737d", fontStyle: "italic" },
+  { token: "string", foreground: "a31515" },
+  { token: "number", foreground: "098658" },
+  { token: "keyword", foreground: "af00db" },
+  { token: "type", foreground: "267f99" },
+  { token: "function", foreground: "795e26" },
+  { token: "variable", foreground: "001080" },
+];
+
+/** 深浅各一套，底色取面板的 --fe-bg，保证编辑器与编辑区没有色差 */
+function defineTheme(monaco, dark, bg, fg) {
+  const name = dark ? "xiaomi-nas" : "xiaomi-nas-light";
+  monaco.editor.defineTheme(name, {
+    base: dark ? "vs-dark" : "vs",
     inherit: true,
-    rules: [
-      { token: "comment", foreground: "6a6a76", fontStyle: "italic" },
-      { token: "string", foreground: "8ec07c" },
-      { token: "number", foreground: "b5cea8" },
-      { token: "keyword", foreground: "c586c0" },
-      { token: "type", foreground: "4ec9b0" },
-      { token: "function", foreground: "dcdcaa" },
-      { token: "variable", foreground: "9cdcfe" },
-    ],
-    colors: {
-      "editor.background": "#1b1b1f",
-      "editor.foreground": "#e8e8ea",
-      "editorLineNumber.foreground": "#5c5c66",
-      "editorLineNumber.activeForeground": "#9a9aa2",
-      "editor.lineHighlightBackground": "#22222a",
-      "editor.selectionBackground": "#2b3a52",
-      "editorCursor.foreground": "#4c8dff",
-      "editorIndentGuide.background1": "#2a2a30",
-      "editorWidget.background": "#242429",
-      "editorWidget.border": "#33333a",
-      "editorSuggestWidget.background": "#242429",
-      "editorSuggestWidget.selectedBackground": "#2b3a52",
-      "editorHoverWidget.background": "#242429",
-      "editorHoverWidget.border": "#33333a",
-      "scrollbarSlider.background": "#3a3a44",
-      "scrollbarSlider.hoverBackground": "#4a4a56",
-      "minimap.background": "#1b1b1f",
-    },
+    rules: dark ? DARK_RULES : LIGHT_RULES,
+    colors: dark
+      ? {
+          "editor.background": bg,
+          "editor.foreground": fg,
+          "editorLineNumber.foreground": "#5c5c66",
+          "editorLineNumber.activeForeground": "#9a9aa2",
+          "editor.lineHighlightBackground": "#ffffff0a",
+          "editor.selectionBackground": "#2b3a52",
+          "editorCursor.foreground": "#4c8dff",
+          "editorIndentGuide.background1": "#ffffff12",
+          "editorWidget.background": "#242429",
+          "editorWidget.border": "#33333a",
+          "editorSuggestWidget.background": "#242429",
+          "editorSuggestWidget.selectedBackground": "#2b3a52",
+          "editorHoverWidget.background": "#242429",
+          "editorHoverWidget.border": "#33333a",
+          "scrollbarSlider.background": "#ffffff20",
+          "scrollbarSlider.hoverBackground": "#ffffff33",
+          "minimap.background": bg,
+        }
+      : {
+          "editor.background": bg,
+          "editor.foreground": fg,
+          "editorLineNumber.foreground": "#9aa1ad",
+          "editorLineNumber.activeForeground": "#4b5563",
+          "editor.lineHighlightBackground": "#00000008",
+          "editor.selectionBackground": "#b6d9ff",
+          "editorCursor.foreground": "#0078d4",
+          "editorIndentGuide.background1": "#00000014",
+          "editorWidget.background": "#ffffff",
+          "editorWidget.border": "#d8dbe0",
+          "editorSuggestWidget.background": "#ffffff",
+          "editorSuggestWidget.selectedBackground": "#e8f1fb",
+          "editorHoverWidget.background": "#ffffff",
+          "editorHoverWidget.border": "#d8dbe0",
+          "scrollbarSlider.background": "#00000026",
+          "scrollbarSlider.hoverBackground": "#00000040",
+          "minimap.background": bg,
+        },
   });
+  return name;
 }
 
 /** 首次调用把 monaco 拉起来（CSS 需要 shadowRoot 作为落点） */
@@ -153,7 +237,6 @@ export async function ensureMonaco(shadow) {
       const monaco = await new Promise((resolve, reject) => {
         window.require(["vs/editor/editor.main"], resolve, reject);
       });
-      defineTheme(monaco);
       monacoRef = monaco;
       return monaco;
     })().catch((err) => {
@@ -170,6 +253,9 @@ export async function ensureMonaco(shadow) {
  */
 export async function createEditor(shadow, container, options) {
   const monaco = await ensureMonaco(shadow);
+  const bg = readColor(container, "--fe-bg", "#1e1e1e");
+  const fg = readColor(container, "--fe-text", "#e8e8ea");
+  const theme = defineTheme(monaco, luminance(bg) < 140, bg, fg);
   const model = monaco.editor.createModel(
     options.value || "",
     options.language || "plaintext"
@@ -177,7 +263,7 @@ export async function createEditor(shadow, container, options) {
   container.innerHTML = "";
   const editor = monaco.editor.create(container, {
     model,
-    theme: "xiaomi-nas",
+    theme,
     automaticLayout: true,
     fontSize: 13,
     lineHeight: 22,

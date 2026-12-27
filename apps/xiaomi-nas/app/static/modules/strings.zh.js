@@ -130,6 +130,10 @@ export const ZH = {
   delete_confirm: "删除“{name}”？此操作不可撤销。",
   items: "{count} 个文件",
   explorer: "资源管理器",
+  file_list: "文件列表",
+  save_all: "全部保存",
+  close_others: "关闭其他",
+  close_all: "关闭全部",
   empty_dir: "这里是空的",
   line_one: "行 1，列 1",
   editor_loading: "正在准备编辑器…首次加载约 12 MB",
@@ -138,4 +142,7 @@ export const ZH = {
   unsaved_body: "当前文件改过但还没保存，要保存吗？",
   save_and_go: "保存并继续",
   discard_changes: "放弃改动",
+  exit_title: "退出编辑模式",
+  exit_body: "所有标签会被关闭，回到文件列表。",
+  exit_confirm: "关闭并返回",
 };

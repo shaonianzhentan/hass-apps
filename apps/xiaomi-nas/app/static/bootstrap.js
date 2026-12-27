@@ -57,29 +57,49 @@ function hostHass() {
 /**
  * Hide the host `hass-subpage` title bar so the iframe fills the panel.
  *
- * Walks up from our own frame instead of hard-coding the outer element chain:
- * the subpage sizes `.content` with `--header-height`, so zeroing that
- * variable and hiding `.toolbar` is enough — no forced iframe height needed.
+ * The subpage sizes `.content` with `--header-height`, so zeroing that variable
+ * plus hiding `.toolbar` is enough — no forced iframe height needed.
+ *
+ * 真 HA 里 iframe 是 hass-subpage 的 light DOM 子节点（slot 分配），
+ * 直接从 frameElement 往上走 shadow 链是找不到它的，所以先试 closest。
  */
-function hideHostChrome(tries = 5) {
+function hideHostChrome(tries = 8) {
+  const frame = window.frameElement;
+  if (!frame) return; // 直接访问端口，没有 HA 外壳，无需处理
+
+  const apply = (subpage) => {
+    subpage.style.setProperty("--header-height", "0px");
+    const bar = subpage.shadowRoot && subpage.shadowRoot.querySelector(".toolbar");
+    if (bar) bar.style.display = "none";
+  };
+
   try {
-    let node = window.frameElement;
+    const near = frame.closest && frame.closest("hass-subpage");
+    if (near) {
+      apply(near);
+      return;
+    }
+
+    let node = frame.getRootNode && frame.getRootNode();
     while (node) {
-      const root = node.getRootNode();
-      if (!root || !root.host) break;
-      const host = root.host;
+      const host = node.host;
+      if (!host) break;
       if (host.tagName === "HASS-SUBPAGE") {
-        host.style.setProperty("--header-height", "0px");
-        const bar = host.shadowRoot.querySelector(".toolbar");
-        if (bar) bar.style.display = "none";
+        apply(host);
         return;
       }
-      node = host;
+      const up = host.closest && host.closest("hass-subpage");
+      if (up) {
+        apply(up);
+        return;
+      }
+      node = host.getRootNode && host.getRootNode();
     }
   } catch (_err) {
     return;
   }
-  if (tries > 0) setTimeout(() => hideHostChrome(tries - 1), 200);
+
+  if (tries > 0) setTimeout(() => hideHostChrome(tries - 1), 250);
 }
 
 /**
@@ -208,9 +228,12 @@ function enter(rootPath) {
 
   const host = document.createElement("xiaomi-nas-panel");
   const outer = hostHass();
-  host.hass = Object.create(outer || {});
-  host.hass.rootPath = rootPath || "/pool0/data";
-  host.hass.fetchWithAuth = (path, init) => authedFetch(path, init);
+  // 先把要注入的几项挂齐，再整体交给面板：赋值 hass 会立刻触发 setter，
+  // 那时面板就要拿 fetchWithAuth 了，晚一步就会捡到外层 HA 的原生实现。
+  const injected = Object.create(outer || {});
+  injected.rootPath = rootPath || "/pool0/data";
+  injected.fetchWithAuth = (path, init) => authedFetch(path, init);
+  host.hass = injected;
   host._path = "/";
   host.narrow = window.innerWidth < 1000;
   $app.appendChild(host);

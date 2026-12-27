@@ -12,10 +12,13 @@ export function createApi(hass) {
   // 本加载项只走 Ingress，宿主不注入 apiBase，所以这里用相对路径；
   // 留这个口子是为了页面被别的端口直接引用时还能指到 8109。
   const base = String((hass && hass.apiBase) || "").replace(/\/+$/, "");
-  const fetchWithAuth =
-    hass && typeof hass.fetchWithAuth === "function"
-      ? hass.fetchWithAuth
-      : (path, init) => fetch(path, init);
+  // 宿主可能先把 hass 交过来、稍后才把 fetchWithAuth 换成自己的实现，
+  // 所以这里只能在调用时取，不能创建时闭包捕获（否则会拿到 HA 原生那版，
+  // 它按 origin + path 拼地址，相对路径会拼成 http://host:8123api/list）。
+  const fetchWithAuth = (path, init) => {
+    const fn = hass && typeof hass.fetchWithAuth === "function" ? hass.fetchWithAuth : null;
+    return fn ? fn.call(hass, path, init) : fetch(path, init);
+  };
   const toReal = (path) => {
     if (!path || path === "/") return root;
     const clean = String(path).replace(/^\/+/, "");
