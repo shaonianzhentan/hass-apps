@@ -9,7 +9,9 @@
  * MonacoEnvironment.getWorkerUrl 拿地址，所以 worker 路径必须指到 vendor 下。
  */
 
-const VS = new URL("./vendor/vs/", import.meta.url).href;
+// 末尾不留斜杠：require.config 的 paths 会自己补 "/"，留了就变成 vendor/vs//editor/…，
+// 本地文件系统会吞掉双斜杠，HA 的 Ingress 反代不会，直接 404。
+const VS = new URL("./vendor/vs/", import.meta.url).href.replace(/\/$/, "");
 
 let booting = null;
 let monacoRef = null;
@@ -81,7 +83,7 @@ function loadScript(src) {
 
 async function injectCss(shadow) {
   if (shadow.querySelector('style[data-monaco="1"]')) return;
-  const url = `${VS}editor/editor.main.css`;
+  const url = `${VS}/editor/editor.main.css`;
   const text = await (await fetch(url)).text();
   const css = text.replace(/url\((['"]?)([^'")]+)\1\)/g, (match, quote, target) => {
     if (/^(data:|https?:|\/)/i.test(target)) return match;
@@ -98,9 +100,9 @@ function setupWorkers() {
   window.MonacoEnvironment = {
     getWorkerUrl(moduleId, label) {
       // 用 data URL 包一层：monaco 的 worker 需要知道自己从哪取其余模块
-      const main = `${VS}base/worker/workerMain.js`;
+      const main = `${VS}/base/worker/workerMain.js`;
       const boot =
-        `self.MonacoEnvironment={baseUrl:'${VS}'};` + `importScripts('${main}');`;
+        `self.MonacoEnvironment={baseUrl:'${VS}/'};` + `importScripts('${main}');`;
       return `data:text/javascript;charset=utf-8,${encodeURIComponent(boot)}`;
     },
   };
@@ -225,14 +227,28 @@ function defineTheme(monaco, dark, bg, fg) {
   return name;
 }
 
-/** 首次调用把 monaco 拉起来（CSS 需要 shadowRoot 作为落点） */
-export async function ensureMonaco(shadow) {
+/**
+ * 宿主切了深浅主题后重算配色：底色依旧取编辑区当前的 --fe-bg，
+ * 所以编辑器永远和周围同色。配色没变就什么都不做。
+ */
+export function applyTheme(mon) {
+  if (!mon || !mon.monaco || !mon.editor || !mon.container) return;
+  const bg = readColor(mon.container, "--fe-bg", "#1e1e1e");
+  const fg = readColor(mon.container, "--fe-text", "#e8e8ea");
+  const signature = `${bg}|${fg}`;
+  if (mon.themeSignature === signature) return;
+  mon.themeSignature = signature;
+  mon.theme = defineTheme(mon.monaco, luminance(bg) < 140, bg, fg);
+  mon.monaco.editor.setTheme(mon.theme);
+}
+
+/** 首次调用把 monaco 拉起来（CSS 需要 shadowRoot 作为落点） */export async function ensureMonaco(shadow) {
   if (monacoRef) return monacoRef;
   if (!booting) {
     booting = (async () => {
       await injectCss(shadow);
       setupWorkers();
-      if (!window.require) await loadScript(`${VS}loader.js`);
+      if (!window.require) await loadScript(`${VS}/loader.js`);
       window.require.config({ paths: { vs: VS } });
       const monaco = await new Promise((resolve, reject) => {
         window.require(["vs/editor/editor.main"], resolve, reject);
@@ -283,6 +299,10 @@ export async function createEditor(shadow, container, options) {
   return {
     editor,
     model,
+    monaco,
+    container,
+    theme,
+    themeSignature: `${bg}|${fg}`,
     getValue: () => editor.getValue(),
     setValue: (text) => {
       if (editor.getValue() === text) return;

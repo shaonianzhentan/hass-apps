@@ -158,18 +158,27 @@ class Handler(BaseHTTPRequestHandler):
     def _full_path(self) -> str:
         qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         raw = (qs.get("path") or [""])[0]
-        if not raw:
-            raw = self.root_path
+        root = self.root_path.rstrip("/")
+        if not raw or raw == "/":
+            return root
         if not raw.startswith("/"):
-            raw = self.root_path.rstrip("/") + "/" + raw
+            return root + "/" + raw
+        # 只允许数据根内的路径。越界的绝对路径（/etc、/pool0 本身等）按相对路径
+        # 挂回数据根，让它自然 404，而不是把设备上别的目录暴露给面板。
+        if raw != root and not raw.startswith(root + "/"):
+            return root + "/" + raw.lstrip("/")
         return raw
 
     @staticmethod
     def _norm(path: str, root: str) -> str:
-        if not path:
+        root = (root or "").rstrip("/")
+        if not path or path == "/":
             return root
         if not path.startswith("/"):
-            return root.rstrip("/") + "/" + path
+            return root + "/" + path
+        # 与 _full_path 同一条规矩：绝对路径必须落在数据根下，越界的挂回数据根。
+        if path != root and not path.startswith(root + "/"):
+            return root + "/" + path.lstrip("/")
         return path
 
     # ---------- GET ----------
@@ -312,35 +321,67 @@ class Handler(BaseHTTPRequestHandler):
     def _archive(self, route: str, payload: dict):
         """解压 / 压缩都在设备上完成，加载项只转发一次控制口请求。
 
-        实测（2026-12，真机控制口）：
-        - 解压：`decompress {"src_path": <绝对路径>}` 只认一个字段，源不是压缩包时
-          回 1118「不是压缩格式文件」，源不存在回 1105。
-        - 压缩：`compress {"encrypt": false, "src_path": <绝对路径>, "dst_path": <目标目录>}`，
-          成功只回 `{"code":0,"data":{"task_id":".."}}`，压缩包名字由设备自己定。
+        参数（2026-12 从客户端自身前端代码 file-manager 的 decompressRequest /
+        compressRequest 取到确切写法，不再靠猜）：
+        - 解压：`decompress {"src_path": <压缩包绝对路径>, "dst_path": <所在目录>}`
+          （加密包才额外带 `password`）。
+        - 压缩：`compress {"encrypt": false, "src_path": [<文件绝对路径>],
+          "dst_path": <目录/文件名.zip>}` —— src_path 是**数组**，dst_path 要带
+          完整 zip 文件名（以前只传目录、且没带 dst_path 给解压，设备会报
+          「系统内部错误」）。
         两者都是异步任务，所以这里只回“已受理”，是否完成由前端轮询目录得出。
         """
         if self.gateway is None:
             return self._err(500, "网关未就绪")
-        rel = payload.get("path") or ""
+        rel = str(payload.get("path") or "").strip()
         if not rel:
             return self._err(400, "需要 path")
         target = self._norm(rel, self.root_path)
         try:
-            abs_path = self.gateway.device_path(target[len(self.root_path):])
+            root = self.root_path.rstrip("/")
+            abs_path = self.gateway.device_path(target[len(root):])
+            # 根目录本身解压/压缩没有意义，dst_path 也会塌到 /pool0，直接挡掉。
+            if abs_path.rstrip("/") == self.gateway.device_path("/").rstrip("/"):
+                return self._err(400, "请选择压缩包或文件夹，不能对数据根操作")
+            parent = os.path.dirname(abs_path.rstrip("/")) or "/"
             if route == "/unzip":
-                res = self.gateway.luci("decompress", {"src_path": abs_path})
+                req = {"src_path": abs_path, "dst_path": parent}
+                pwd = str(payload.get("password") or "")
+                if pwd:
+                    req["password"] = pwd
+                res = self.gateway.luci("decompress", req)
             else:
-                parent = os.path.dirname(abs_path.rstrip("/")) or abs_path
+                stem = os.path.splitext(os.path.basename(abs_path.rstrip("/")))[0]
+                dst_zip = parent.rstrip("/") + "/" + stem + ".zip"
+                # 官方客户端压缩前会先查同名并提示“同名文件已存在”。这里同样挡一下，
+                # 否则会直接盖掉已有的同名压缩包，用户毫无察觉。
+                if self.dav is not None and self.dav.exists(dst_zip):
+                    return self._err(409, "同名压缩包已存在：%s.zip" % stem)
                 res = self.gateway.luci(
-                    "compress", {"encrypt": False, "src_path": abs_path, "dst_path": parent}
+                    "compress",
+                    {
+                        "encrypt": False,
+                        "src_path": [abs_path],
+                        "dst_path": dst_zip,
+                    },
                 )
         except Exception as exc:
             LOGGER.exception("%s 失败 path=%s", route, target)
             return self._err(502, str(exc))
+        if not isinstance(res, dict):
+            LOGGER.warning("%s 设备应答不是对象：%r", route, res)
+            return self._err(502, "设备返回了无法识别的应答")
         code = res.get("code")
         if code != 0:
             msg = res.get("result") or res.get("errmsg") or ("设备返回 code=%s" % code)
-            return self._err(502, msg)
+            # 设备只回一句很模糊的中文（例如「系统内部错误」）时，光凭这句话定位不了。
+            # 把动作、设备绝对路径、code 和完整应答全写进加载项日志，并在提示里带上 code，
+            # 这样用户再点一次就能把 code 报回来，判断是路径不存在还是设备解压本身失败。
+            LOGGER.warning(
+                "%s 被设备拒绝 code=%s path=%s 设备路径=%s 应答=%s",
+                route, code, target, abs_path, res,
+            )
+            return self._err(502, "code=%s %s" % (code, msg))
         task = (res.get("data") or {}).get("task_id")
         return self._json({"ok": True, "path": target, "task": task})
 
@@ -350,6 +391,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(411, "请带 Content-Length 上传")
         length = int(self.headers.get("Content-Length") or 0)
         target = self._full_path()
+        # 没带文件名时 target 会落到数据根本身，对目录 PUT 只会换回一个 500，
+        # 这里直接说清楚。
+        if target.rstrip("/") == self.root_path.rstrip("/"):
+            return self._err(400, "上传需要指定文件名")
         try:
             self.dav.put(target, LimitedReader(self.rfile, length), length)
         except DavError as exc:

@@ -281,18 +281,15 @@ class Gateway:
     def device_path(self, rel: str) -> str:
         """把面板里的相对路径翻成设备上的绝对路径。
 
-        WebDAV 的 alias_root 是 /home/u<uid>，数据根是 /pool0/data，
-        设备控制口只认后者拼起来的绝对路径（实测传 /pool0/... 会报「源文件不存在」）。
+        设备控制口的 src_path / dst_path 要的是数据盘真实路径 `/pool0/data/xxx`。
+        2026-12 从客户端自身前端代码取到确切写法：file-manager 的 `comFilePath()`
+        返回 `${parent}/${name}`，而 `parent` 就是 `/pool0/data` 这种；相册备份
+        默认目录同样写死 `"/pool0/data/我的照片/"`。`alias_root`（/home/u<uid>）只在
+        反向把设备路径换算成 WebDAV 相对路径时才用（`path.replace(alias_root, "")`），
+        不是数据路径 —— 所以这里不再拼 `/home/<uid>`，也不再需要设备账号。
         """
-        user = str(self.dav_user or "").strip()
-        if not user:
-            cached = load_device_dav()
-            user = str(cached.get("user") or "").strip()
-        if not user:
-            raise RuntimeError("还不知道设备账号，无法拼出设备路径")
-        base = "/home/" + user + ROOT_PATH
         clean = "/" + str(rel or "").strip("/")
-        return base if clean == "/" else base + clean
+        return ROOT_PATH if clean == "/" else ROOT_PATH + clean
 
     def _fetch_device_dav(self) -> dict:
         """从设备控制口（隧道 443 + 客户端证书）读 WebDAV 账号口令。

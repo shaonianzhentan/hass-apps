@@ -86,6 +86,7 @@ export const ZH = {
   preview_play: "播放",
   preview_loading_doc: "正在解析文档…",
   preview_too_large: "文件超过 20MB，已跳过在线预览，请下载后查看",
+  edit_too_large: "文件超过 2MB，不支持在线编辑",
   preview_lib_missing: "预览组件未加载，请刷新页面后重试",
   preview_empty_sheet: "这个工作表没有内容",
   preview_sheet_truncated: "表格过大，只显示前 2000 行、60 列",

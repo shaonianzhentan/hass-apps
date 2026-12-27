@@ -318,6 +318,11 @@ export function videoMime(name) {
   return VIDEO_MIME[extension(name)] || "application/octet-stream";
 }
 
+/** True for file names the preview dialog can play as audio. */
+export function isAudio(name) {
+  return AUDIO_EXTENSIONS.includes(extension(name));
+}
+
 /** True for anything the preview dialog can show (image or video). */
 export function isMedia(name) {
   return isImage(name) || isVideo(name);
@@ -346,13 +351,13 @@ export function isDocument(name) {
  * only offer preview from the row menu.
  */
 export function opensInPreview(name) {
-  if (isMedia(name)) return true;
+  if (isMedia(name) || isAudio(name)) return true;
   return ["pdf", "docx", "docm", "dotx", "xlsx", "xlsm", "xls"].includes(extension(name));
 }
 
 /** Everything the preview dialog can page through. */
 export function isPreviewable(name) {
-  return isMedia(name) || isDocument(name);
+  return isMedia(name) || isAudio(name) || isDocument(name);
 }
 
 export function editorMode(name) {
@@ -448,7 +453,10 @@ export function splitPath(path) {
 
 /** Join path segments with an optional trailing name. */
 export function joinPath(parts, name) {
-  const segments = name ? [...parts, name] : parts;
+  // parts 正常是 splitPath() 的数组；万一有人直接传字符串，不能 [...str] 逐字拆开
+  // （"图片" 会被拆成 "图/片"，拼出的路径点开就是 404），先按分隔符归一。
+  const base = typeof parts === "string" ? splitPath(parts) : [...parts];
+  const segments = name ? [...base, name] : base;
   return segments.join("/");
 }
 

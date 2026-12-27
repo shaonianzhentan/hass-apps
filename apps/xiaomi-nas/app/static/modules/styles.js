@@ -597,8 +597,20 @@ xiaomi-nas-icon.fe-row-ico { --mdc-icon-size: 22px; }
   display: block; flex: none; max-width: 100%; max-height: 100%; background: #000;
   border-radius: 6px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
 }
-.fe-preview-play {
-  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+/* 音频没有画面，就用一张居中的「唱片」卡片，控件交给浏览器原生播放器 */
+.fe-preview-audio-box {
+  display: flex; flex-direction: column; align-items: center; gap: 14px;
+  width: min(460px, 84%); padding: 28px 24px 22px; border-radius: 12px;
+  background: var(--fe-surface); border: 1px solid var(--fe-line);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+}
+.fe-preview-audio-icon { width: 56px; height: 56px; color: var(--fe-accent); }
+.fe-preview-audio-name {
+  max-width: 100%; font-size: var(--fe-font-s); color: var(--fe-text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.fe-preview-audio { width: 100%; }
+.fe-preview-play {  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
   width: 68px; height: 68px; border: 0; border-radius: 50%; cursor: pointer;
   display: grid; place-items: center; color: #fff; background: rgba(0, 0, 0, 0.55);
   transition: background 0.15s ease;
@@ -636,6 +648,10 @@ xiaomi-nas-icon.fe-row-ico { --mdc-icon-size: 22px; }
   display: block; width: 100%; height: 100%; border: 0; background: #fff;
 }
 .fe-preview-doc { min-height: 100%; }
+.fe-preview-stage.is-audio {
+  display: flex; align-items: safe center; justify-content: safe center;
+  padding: 16px; background: var(--fe-bg); background-image: none;
+}
 /* docx-preview 把注入的 <style> 放进这个容器；它本身不显示，只负责让规则生效。 */
 .fe-doc-styles { display: none; }
 .fe-preview-stage.is-docx .fe-doc-body { padding: 16px; }
@@ -737,6 +753,12 @@ xiaomi-nas-icon.fe-row-ico { --mdc-icon-size: 22px; }
 .fe-ws-row {
   height: 22px; display: flex; align-items: center; gap: 4px; padding-right: 8px;
   cursor: pointer; white-space: nowrap; color: var(--fe-text);
+  overflow: hidden; /* 长文件名不许顶出侧栏、压到编辑区 */
+}
+/* 文件名单独占一段并省略，caret 与图标保持原宽度 */
+.fe-ws-name {
+  min-width: 0; flex: 1 1 auto;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .fe-ws-row:hover { background: var(--fe-hover); }
 .fe-ws-row.on { background: color-mix(in srgb, var(--fe-text) 12%, transparent); }
@@ -772,6 +794,12 @@ xiaomi-nas-icon.fe-ws-ico.dir { color: var(--fe-ha-dir); }
   padding: 0 6px 0 12px; font-size: var(--fe-font-s);
   color: var(--fe-sub); white-space: nowrap; cursor: pointer;
   border-right: 1px solid var(--fe-line);
+  flex: 0 1 auto; min-width: 64px; max-width: 220px; overflow: hidden;
+}
+/* 文件名超出按内容自适应、封顶 220px，尾部省略号；× 不被压缩 */
+.fe-ws-tab-name {
+  min-width: 0; flex: 1 1 auto;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .fe-ws-tab:hover { color: var(--fe-text); }
 .fe-ws-tab.act { color: var(--fe-text); background: var(--fe-bg); }
@@ -779,7 +807,7 @@ xiaomi-nas-icon.fe-ws-ico.dir { color: var(--fe-ha-dir); }
   content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--fe-accent);
 }
 .fe-ws-tab-x {
-  width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px;
+  width: 20px; height: 20px; flex: none; padding: 0; border: 0; border-radius: 4px;
   background: transparent; color: var(--fe-sub); font-size: 15px; line-height: 1;
   display: flex; align-items: center; justify-content: center; cursor: pointer;
 }
@@ -824,7 +852,10 @@ xiaomi-nas-icon.fe-ws-ico.dir { color: var(--fe-ha-dir); }
   }
   .fe-ws-save { display: inline-flex; }
   .fe-ws-row { height: 30px; }
-  .fe-ws-tab { max-width: 46%; padding: 0 4px 0 10px; }
+  /* 手机上不压缩标签（压到 64px 只剩一个字，认不出是哪个文件），改成横向滑动；
+     宽度按文件名自适应、封顶 46%，× 只在当前标签显示，省出显示空间 */
+  .fe-ws-tab { flex: 0 0 auto; max-width: 46%; padding: 0 4px 0 10px; }
+  .fe-ws-tab:not(.act) .fe-ws-tab-x { display: none; }
   .fe-ws-status { padding: 0 8px; font-size: 12px; }
   .fe-ws-status-r { gap: 10px; }
 }

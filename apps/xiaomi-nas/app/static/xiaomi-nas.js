@@ -18,6 +18,7 @@ import {
   fileIcon,
   formatSize,
   haSystemKind,
+  isAudio,
   isEditable,
   isMedia,
   isPreviewable,
@@ -57,6 +58,13 @@ const VENDOR = {
   xlsx: "static/modules/vendor/xlsx.full.min.js",
 };
 const vendorPending = {};
+
+/** 用「主题名 + 深浅」给 hass 上的主题做签名，只在这两样变了才重算编辑器配色 */
+function themeSignature(hass) {
+  const themes = hass && hass.themes;
+  if (!themes) return "";
+  return `${themes.theme || ""}|${themes.darkMode ? "dark" : "light"}`;
+}
 
 function loadScript(src) {
   if (!vendorPending[src]) {
@@ -295,11 +303,15 @@ class XiaomiNasFilePanel extends HTMLElement {
   /* Properties set by ha-panel-custom. */
   set hass(value) {
     const previousSidebar = this._sidebarState();
+    const previousTheme = themeSignature(this._hass);
     this._hass = value;
     this._api = createApi(value);
     if (!this._ready) return;
     if (!this._loadStarted && value) this._load();
     if (previousSidebar !== this._sidebarState()) this._renderTopbar();
+    // HA 切深浅主题时 hass 会换，编辑器内核必须跟着换一套色，否则编辑区一片
+    // 深底色里嵌着浅色编辑器。
+    if (previousTheme !== themeSignature(value)) this._syncEditorTheme();
   }
 
   get hass() {
@@ -1631,24 +1643,34 @@ class XiaomiNasFilePanel extends HTMLElement {
       if (!list) return;
       const pad = 8 + depth * 16;
       order(list).forEach((item) => {
-        const full = joinPath(path, item.name);
+        const full = joinPath(splitPath(path), item.name);
         const active = Boolean(this._editor && this._editor.path === full);
         if (item.type === "dir") {
           const open = this._treeOpen.has(full);
           rows.push(
-            `<div class="fe-ws-row${active ? " on" : ""}" data-action="ws-dir" data-path="${esc(full)}" style="padding-left:${pad}px"><span class="fe-ws-caret${open ? " open" : ""}"><xiaomi-nas-icon icon="mdi:chevron-right"></xiaomi-nas-icon></span><xiaomi-nas-icon class="fe-ws-ico dir" icon="mdi:folder"></xiaomi-nas-icon>${esc(item.name)}</div>`
+            `<div class="fe-ws-row${active ? " on" : ""}" data-action="ws-dir" data-path="${esc(full)}" style="padding-left:${pad}px"><span class="fe-ws-caret${open ? " open" : ""}"><xiaomi-nas-icon icon="mdi:chevron-right"></xiaomi-nas-icon></span><xiaomi-nas-icon class="fe-ws-ico dir" icon="mdi:folder"></xiaomi-nas-icon><span class="fe-ws-name">${esc(item.name)}</span></div>`
           );
           if (open) walk(full, depth + 1);
           return;
         }
         rows.push(
-          `<div class="fe-ws-row${active ? " on" : ""}${isEditable(item.name) ? "" : " ro"}" data-action="ws-file" data-path="${esc(full)}" style="padding-left:${pad}px"><span class="fe-ws-caret"></span><xiaomi-nas-icon class="fe-ws-ico" icon="mdi:file"></xiaomi-nas-icon>${esc(item.name)}</div>`
+          `<div class="fe-ws-row${active ? " on" : ""}${isEditable(item.name) ? "" : " ro"}" data-action="ws-file" data-path="${esc(full)}" style="padding-left:${pad}px"><span class="fe-ws-caret"></span><xiaomi-nas-icon class="fe-ws-ico" icon="mdi:file"></xiaomi-nas-icon><span class="fe-ws-name">${esc(item.name)}</span></div>`
         );
       });
     };
 
     walk(root, 0);
     box.innerHTML = rows.join("") || `<div class="fe-ws-tree-err">${esc(this._t("emptyDir"))}</div>`;
+  }
+
+  /** 主题换了就下一帧重算编辑器配色（等 CSS 变量落定再读） */
+  _syncEditorTheme() {
+    if (!this._mon || !this._applyTheme) return;
+    if (this._themeTick) return;
+    this._themeTick = requestAnimationFrame(() => {
+      this._themeTick = 0;
+      if (this._mon && this._applyTheme) this._applyTheme(this._mon);
+    });
   }
 
   async _mountMonaco() {
@@ -1658,7 +1680,8 @@ class XiaomiNasFilePanel extends HTMLElement {
     try {
       // 编辑器内核按需加载：面板启动、列表、预览都不依赖它，
       // 这样即使 monaco 那一坨出问题，也不至于连文件都看不了。
-      const { createEditor, languageFor } = await import("./modules/monaco.js");
+      const { createEditor, languageFor, applyTheme } = await import("./modules/monaco.js");
+      this._applyTheme = applyTheme;
       this._mon = await createEditor(this.shadowRoot, host, {
         value: this._editor.value || "",
         language: languageFor(this._editor.name),
@@ -1825,6 +1848,25 @@ class XiaomiNasFilePanel extends HTMLElement {
     this._renderTree();
   }
 
+  /**
+   * 后端对超过 2MB 的文本直接回 413，浏览器控制台会留下一条红色报错，用户会以为页面坏了。
+   * 列表和目录树里本来就带着 size，能查到就先挡掉；查不到就交给后端判断。
+   */
+  _tooBigToEdit(path) {
+    const dir = parentPath(path) || "/";
+    const name = String(path).split("/").pop();
+    const here = this._path ? `/${String(this._path).replace(/^\/+/, "")}` : "/";
+    const pools = [];
+    const cached = this._treeCache && this._treeCache.get(dir);
+    if (cached) pools.push(cached);
+    if (here === dir) pools.push(this._items);
+    for (const pool of pools) {
+      const hit = (pool || []).find((item) => item && !item.is_dir && item.name === name);
+      if (hit && typeof hit.size === "number") return hit.size > 2 * 1024 * 1024;
+    }
+    return false;
+  }
+
   async _openFromTree(path) {
     const name = path.split("/").pop();
     const dir = parentPath(path);
@@ -1836,6 +1878,10 @@ class XiaomiNasFilePanel extends HTMLElement {
     if (index >= 0) {
       this._sideOpen = false;
       this._activateTab(index);
+      return;
+    }
+    if (this._tooBigToEdit(path)) {
+      this._toast(this._t("editTooLarge"), "error");
       return;
     }
     try {
@@ -2074,7 +2120,7 @@ class XiaomiNasFilePanel extends HTMLElement {
     const path = joinPath(splitPath(this._path), item.name);
     if (this._rowMenu) this._closeRowMenu();
     const docKind = documentKind(item.name);
-    const kind = isVideo(item.name) ? "video" : docKind || "image";
+    const kind = isVideo(item.name) ? "video" : isAudio(item.name) ? "audio" : docKind || "image";
     const previous = this._preview;
     if (previous && previous.revoke) previous.revoke();
     const state = {
@@ -2102,7 +2148,7 @@ class XiaomiNasFilePanel extends HTMLElement {
     this._preview = { ...state, loading: true };
     this._renderPreview();
     try {
-      if (kind === "image" || kind === "video") {
+      if (kind === "image" || kind === "video" || kind === "audio") {
         const media = await this._api.media(path);
         if (this._previewToken !== token) {
           media.revoke();
@@ -2267,6 +2313,13 @@ class XiaomiNasFilePanel extends HTMLElement {
       return `<div class="fe-preview-note"><div class="fe-spin"></div><p>${esc(
         this._t("previewLoadingDoc")
       )}</p></div>`;
+    }
+    if (preview.kind === "audio") {
+      return `<div class="fe-preview-audio-box">
+        <xiaomi-nas-icon class="fe-ico fe-preview-audio-icon" icon="mdi:music"></xiaomi-nas-icon>
+        <div class="fe-preview-audio-name">${esc(preview.name)}</div>
+        <audio class="fe-preview-audio" src="${esc(preview.url)}" controls preload="metadata"></audio>
+      </div>`;
     }
     if (preview.kind === "video") {
       return `<video class="fe-preview-video" src="${esc(
@@ -3085,8 +3138,19 @@ class XiaomiNasFilePanel extends HTMLElement {
    * what the folder looked like and re-list it until something new shows up.
    */
   async _startArchive(action, path, name) {
-    const dir = this._path;
-    const before = new Set((this._items || []).map((it) => `${it.type}:${it.name}`));
+    // 解压/压缩的结果都落在**被操作项所在的目录**，不一定等于当前浏览的目录
+    //（从侧边树右键子目录里的压缩包就是这种情况）。轮询和刷新都必须按那个目录来，
+    // 否则永远是“等不到新条目”，最后误报一个 archiveSlow。
+    const dir = parentPath(path) || "/";
+    let snapshot = dir === this._path ? this._items : null;
+    if (!snapshot) {
+      try {
+        snapshot = await this._api.list(dir);
+      } catch (_err) {
+        snapshot = [];
+      }
+    }
+    const before = new Set((snapshot || []).map((it) => `${it.type}:${it.name}`));
     this._toast(this._t(action === "unzip" ? "unzipRunning" : "compressRunning", name));
     try {
       if (action === "unzip") await this._api.unzip(path);
@@ -3135,6 +3199,10 @@ class XiaomiNasFilePanel extends HTMLElement {
     }
     if (!isEditable(name)) {
       this._toast(this._t("unsupportedEdit"), "error");
+      return;
+    }
+    if (this._tooBigToEdit(full)) {
+      this._toast(this._t("editTooLarge"), "error");
       return;
     }
     try {
