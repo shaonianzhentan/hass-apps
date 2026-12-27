@@ -32,9 +32,15 @@ export function createApi(hass) {
   // 换一个短时只读签名，拼成 /api/file 的地址。
   // <video src>/<img src> 是浏览器自己发请求，挂不上 Authorization 头，
   // 有了这个地址就能让它直接发 Range 请求：边下边播、能拖进度、不占整份内存。
+  // 后端没有 /api/sign 时只试一次，之后一律走整份读 blob，避免每次都白打一个请求
+  let signSupported = true;
   const signFile = async (real) => {
+    if (!signSupported) return "";
     const res = await fetchWithAuth(url("sign", { path: real, t: Date.now() }));
-    if (!res.ok) return "";
+    if (!res.ok) {
+      signSupported = false;
+      return "";
+    }
     const body = await res.json().catch(() => ({}));
     if (!body || body.ok === false || !body.sig) return "";
     return url("file", { path: real, exp: body.exp, sig: body.sig });

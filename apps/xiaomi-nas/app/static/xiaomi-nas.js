@@ -8,7 +8,6 @@
  */
 import { createApi } from "./modules/api.js";
 import { createI18n } from "./modules/i18n.js";
-import { createEditor, languageFor } from "./modules/monaco.js";
 import { formatText, lintKind, lintText } from "./modules/lint.js";
 import { styles } from "./modules/styles.js";
 import {
@@ -1617,6 +1616,9 @@ class XiaomiNasFilePanel extends HTMLElement {
     if (host) host.innerHTML = `<div class="fe-ws-loading"><span class="fe-ws-spin"></span><span>${esc(this._t("editorLoading"))}</span></div>`;
     if (!host || !this._editor) return;
     try {
+      // 编辑器内核按需加载：面板启动、列表、预览都不依赖它，
+      // 这样即使 monaco 那一坨出问题，也不至于连文件都看不了。
+      const { createEditor, languageFor } = await import("./modules/monaco.js");
       this._mon = await createEditor(this.shadowRoot, host, {
         value: this._editor.value || "",
         language: languageFor(this._editor.name),
